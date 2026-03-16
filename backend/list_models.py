@@ -1,5 +1,5 @@
 
-import google.generativeai as genai
+import google.genai as genai  # updated to new package
 import os
 from dotenv import load_dotenv
 

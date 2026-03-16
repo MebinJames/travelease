@@ -45,13 +45,12 @@ async def generate_itinerary(
             vibe = vibe_extractor.extract_vibe(contents)
             detected_vibes.append(vibe)
     
-    # Majority vote or simple selection for the vibe
-    # For now, just take the first one or a default
-    final_vibe = detected_vibes[0] if detected_vibes else "tourist"
-    print(f"Detected Vibes: {detected_vibes} -> Final: {final_vibe}")
+    # Use all detected vibes - if no photos, use default
+    all_vibes = detected_vibes if detected_vibes else ["tourist"]
+    print(f"Detected Vibes: {all_vibes}")
     
-    # 2. Fetch POIs
-    pois = geo_engine.fetch_pois(destination, final_vibe)
+    # 2. Fetch POIs for all vibes (mixed itinerary)
+    pois = geo_engine.fetch_pois_for_vibes(destination, all_vibes)
     print(f"Fetched {len(pois)} POIs")
 
     # 2.5 Filter by Budget
@@ -70,7 +69,7 @@ async def generate_itinerary(
     
     return {
         "destination": destination,
-        "vibe": final_vibe,
+        "vibes": all_vibes,
         "itinerary": itinerary
     }
 
@@ -84,6 +83,17 @@ async def get_alternatives(
     print(f"Finding alternatives for {place_name} due to {issue}")
     alternatives = geo_engine.llm_engine.get_alternatives(place_name, issue, destination, vibe)
     return {"alternatives": alternatives}
+
+@app.post("/get_hotels")
+async def get_hotels(
+    location_name: str = Form(...),
+    lat: Optional[float] = Form(default=None),
+    lon: Optional[float] = Form(default=None),
+    radius_km: Optional[int] = Form(default=2)
+):
+    print(f"Fetching hotels for {location_name} (lat={lat}, lon={lon})")
+    hotels = geo_engine.fetch_hotels(location_name, lat, lon, radius_km)
+    return {"hotels": hotels}
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)

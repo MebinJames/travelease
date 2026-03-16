@@ -1,5 +1,8 @@
 import requests
 import numpy as np
+import os
+import time
+from dotenv import load_dotenv
 try:
     from sklearn.cluster import KMeans
 except ImportError:
@@ -7,80 +10,67 @@ except ImportError:
 
 from llm_engine import LLMEngine
 
+load_dotenv(dotenv_path="../.env")
+if not os.getenv("AMADEUS_CLIENT_ID"):
+    load_dotenv()
+
 class GeoEngine:
     def __init__(self):
-        self.overpass_url = "http://overpass-api.de/api/interpreter"
         self.llm_engine = LLMEngine()
+        
+        # Amadeus API credentials
+        self.amadeus_client_id = os.getenv("AMADEUS_CLIENT_ID")
+        self.amadeus_client_secret = os.getenv("AMADEUS_CLIENT_SECRET")
+        self.amadeus_access_token = None
+        self.amadeus_token_expiry = 0
+        
+        # Initialize Amadeus token if credentials available
+        if self.amadeus_client_id and self.amadeus_client_secret:
+            self._get_amadeus_token()
 
     def fetch_pois(self, location_name, vibe="tourist"):
         """
-        Fetches POIs from Overpass API based on location and vibe.
+        Fetches POIs using LLM based on location and vibe.
         """
-        # ... (rest of function until fallback)
-        
-        # Map vibes to OSM tags (Simple heuristic)
-        tag_query = 'node["tourism"="attraction"](area.searchArea);'
-        # ... (keep existing tag logic)
-        if vibe.lower() == "nature":
-            tag_query = '(node["natural"="beach"](area.searchArea); node["leisure"="park"](area.searchArea););'
-        elif vibe.lower() == "historic":
-            tag_query = 'node["historic"](area.searchArea);'
-        elif vibe.lower() == "urban":
-            tag_query = 'node["amenity"~"cafe|bar|restaurant"](area.searchArea);'
-
-        overpass_query = f"""
-        [out:json];
-        area[name="{location_name}"]->.searchArea;
-        (
-          {tag_query}
-        );
-        out center 20;
-        """
-        
         try:
-            print(f"Querying Overpass for {location_name} with vibe {vibe}...")
-            response = requests.get(self.overpass_url, params={'data': overpass_query})
-            # ... (keep response check)
-
-            if response.status_code != 200:
-                 # existing error handling
-                 print(f"Overpass Error. Status: {response.status_code}")
-                 data = {}
+            print(f"Generating POIs for {location_name} with vibe {vibe} using LLM...")
+            pois = self.llm_engine.generate_places(location_name, vibe)
+            
+            if pois:
+                print(f"Generated {len(pois)} POIs")
+                return pois
             else:
-                 data = response.json()
-            
-            pois = []
-            for element in data.get('elements', []):
-                # ... (existing parsing)
-                lat = element.get('lat') or element.get('center', {}).get('lat')
-                lon = element.get('lon') or element.get('center', {}).get('lon')
-                name = element.get('tags', {}).get('name')
-                if lat and lon and name:
-                    pois.append({
-                        "name": name, 
-                        "lat": lat, 
-                        "lon": lon, 
-                        "tags": element.get('tags', {}),
-                        "opening_hours": element.get('tags', {}).get('opening_hours')
-                    })
-            
-            if not pois:
-                 print(f"Overpass returned no results. Trying secondary source (LLM Backup)...")
-                 pois = self.llm_engine.generate_places(location_name, vibe)
-                 
-            if not pois:
-                 print(f"All sources failed. Returning generic fallback.")
-                 return [
+                print(f"LLM generation failed. Returning generic fallback.")
+                return [
                     {"name": f"Explore {location_name} City Center", "lat": 0, "lon": 0, "tags": {"tourism": "attraction"}},
                     {"name": f"{location_name} Local Market", "lat": 0, "lon": 0, "tags": {"amenity": "marketplace"}}
                 ]
-
-            return pois
         except Exception as e:
-            print(f"Error fetching POIs: {e}")
+            print(f"Error generating POIs: {e}")
             return []
 
-
+    def fetch_pois_for_vibes(self, location_name, vibes_list):
+        """
+        Fetches POIs that combine all detected vibes using LLM.
+        Generates places that mix the characteristics of all vibes.
+        """
+        try:
+            print(f"Generating POIs mixing vibes {vibes_list} for {location_name} using LLM...")
+            mixed_pois = self.llm_engine.generate_places_for_mixed_vibes(location_name, vibes_list)
+            
+            if mixed_pois:
+                print(f"Generated {len(mixed_pois)} mixed vibe POIs")
+                return mixed_pois
+            else:
+                print(f"LLM generation failed. Returning generic fallback.")
+                return [
+                    {"name": f"Explore {location_name} City Center", "lat": 0, "lon": 0, "tags": {"tourism": "attraction"}, "related_vibes": vibes_list},
+                    {"name": f"{location_name} Local Market", "lat": 0, "lon": 0, "tags": {"amenity": "marketplace"}, "related_vibes": vibes_list},
+                    {"name": f"{location_name} Nature Area", "lat": 0, "lon": 0, "tags": {"leisure": "park"}, "related_vibes": vibes_list}
+                ]
+        except Exception as e:
+            print(f"Error generating mixed vibe POIs: {e}")
+            return []
 
     def cluster_places(self, pois, n_days=3):
         """
@@ -200,3 +190,181 @@ class GeoEngine:
                 break # Should not happen with greedy check
                 
         return route
+
+    def _get_amadeus_token(self):
+        """Get access token from Amadeus API"""
+        try:
+            auth_url = "https://test.api.amadeus.com/v1/security/oauth2/token"
+            
+            response = requests.post(
+                auth_url,
+                data={
+                    "client_id": self.amadeus_client_id,
+                    "client_secret": self.amadeus_client_secret,
+                    "grant_type": "client_credentials"
+                }
+            )
+            
+            if response.status_code == 200:
+                data = response.json()
+                self.amadeus_access_token = data.get("access_token")
+                self.amadeus_token_expiry = time.time() + data.get("expires_in", 1800)
+                print("[OK] Amadeus token obtained")
+                return True
+            else:
+                print(f"[ERROR] Failed to get Amadeus token: {response.status_code}")
+                return False
+        except Exception as e:
+            print(f"[ERROR] Amadeus auth error: {e}")
+            return False
+
+    def _ensure_amadeus_token(self):
+        """Check if token is valid, refresh if needed"""
+        if not self.amadeus_access_token or time.time() > self.amadeus_token_expiry:
+            self._get_amadeus_token()
+        return self.amadeus_access_token is not None
+
+    def fetch_hotels(self, location_name, lat=None, lon=None, radius_km=2):
+        """
+        Fetches hotels using Amadeus API near coordinates.
+        Falls back to Overpass API and LLM if Amadeus fails.
+        """
+        try:
+            # Try Amadeus API first if token available
+            if self._ensure_amadeus_token() and lat and lon:
+                hotels = self._fetch_hotels_amadeus(lat, lon, radius_km)
+                if hotels:
+                    print(f"Found {len(hotels)} hotels via Amadeus API")
+                    return hotels
+            
+            # Fallback to Overpass API
+            print(f"Amadeus unavailable, trying Overpass API...")
+            hotels = self._fetch_hotels_overpass(location_name, lat, lon, radius_km)
+            if hotels:
+                print(f"Found {len(hotels)} hotels via Overpass API")
+                return hotels
+            
+            # Final fallback to LLM
+            print(f"No hotels from Overpass. Generating via LLM...")
+            hotels = self.llm_engine.generate_hotels(location_name, lat, lon)
+            if hotels:
+                print(f"Generated {len(hotels)} hotels via LLM")
+                return hotels
+            
+            return []
+        
+        except Exception as e:
+            print(f"Error fetching hotels: {e}")
+            return []
+
+    def _fetch_hotels_amadeus(self, lat, lon, radius_km=2):
+        """Fetch hotels using Amadeus API"""
+        try:
+            search_url = "https://test.api.amadeus.com/v1/reference-data/locations/hotels/by-geocode"
+            
+            headers = {
+                "Authorization": f"Bearer {self.amadeus_access_token}"
+            }
+            
+            params = {
+                "latitude": lat,
+                "longitude": lon,
+                "radius": radius_km,
+                "radiusUnit": "KM",
+                "pageLimit": 10
+            }
+            
+            response = requests.get(search_url, headers=headers, params=params)
+            
+            if response.status_code != 200:
+                print(f"Amadeus API error: {response.status_code}")
+                return []
+            
+            data = response.json()
+            hotels = []
+            
+            for hotel in data.get("data", []):
+                hotel_obj = {
+                    'name': hotel.get('name'),
+                    'lat': float(hotel.get('geoCode', {}).get('latitude', lat)),
+                    'lon': float(hotel.get('geoCode', {}).get('longitude', lon)),
+                    'type': 'hotel',
+                    'hotel_id': hotel.get('id'),
+                    'iata_code': hotel.get('iataCode'),
+                    'tags': {'source': 'amadeus'}
+                }
+                hotels.append(hotel_obj)
+            
+            return hotels
+        
+        except Exception as e:
+            print(f"Error fetching from Amadeus: {e}")
+            return []
+
+    def _fetch_hotels_overpass(self, location_name, lat=None, lon=None, radius_km=2):
+        """
+        Fetches hotels near a location using coordinates or location name.
+        Uses Overpass API to query hotel amenities within a radius.
+        """
+        try:
+            overpass_url = "http://overpass-api.de/api/interpreter"
+            
+            # If coordinates provided, use them; otherwise use location name
+            if lat is not None and lon is not None:
+                # Use bbox around coordinates
+                bbox_size = radius_km / 111  # Approximate km to degrees
+                overpass_query = f"""
+                [out:json];
+                (
+                  node["tourism"="hotel"]({lat-bbox_size},{lon-bbox_size},{lat+bbox_size},{lon+bbox_size});
+                  node["tourism"="guest_house"]({lat-bbox_size},{lon-bbox_size},{lat+bbox_size},{lon+bbox_size});
+                  node["amenity"="hostel"]({lat-bbox_size},{lon-bbox_size},{lat+bbox_size},{lon+bbox_size});
+                );
+                out center 15;
+                """
+            else:
+                # Use location name
+                overpass_query = f"""
+                [out:json];
+                area[name="{location_name}"]->.searchArea;
+                (
+                  node["tourism"="hotel"](area.searchArea);
+                  node["tourism"="guest_house"](area.searchArea);
+                  node["amenity"="hostel"](area.searchArea);
+                );
+                out center 15;
+                """
+            
+            print(f"Querying Overpass for hotels near {location_name}...")
+            response = requests.get(overpass_url, params={'data': overpass_query})
+            
+            if response.status_code != 200:
+                print(f"Overpass Error: {response.status_code}")
+                return []
+            
+            data = response.json()
+            hotels = []
+            
+            for element in data.get('elements', []):
+                hotel_lat = element.get('lat') or element.get('center', {}).get('lat')
+                hotel_lon = element.get('lon') or element.get('center', {}).get('lon')
+                hotel_name = element.get('tags', {}).get('name')
+                
+                if hotel_lat and hotel_lon and hotel_name:
+                    hotel_type = element.get('tags', {}).get('tourism', element.get('tags', {}).get('amenity', 'hotel'))
+                    hotels.append({
+                        'name': hotel_name,
+                        'lat': hotel_lat,
+                        'lon': hotel_lon,
+                        'type': hotel_type,
+                        'stars': element.get('tags', {}).get('stars'),
+                        'website': element.get('tags', {}).get('website'),
+                        'phone': element.get('tags', {}).get('phone'),
+                        'tags': element.get('tags', {})
+                    })
+            
+            return hotels
+        
+        except Exception as e:
+            print(f"Error fetching hotels from Overpass: {e}")
+            return []

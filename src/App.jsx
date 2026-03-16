@@ -1,9 +1,8 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { supabase } from "./supabaseClient";
-import { BentoGrid, BentoGridItem } from "./components/BentoGrid";
-import { Upload, MapPin, Users, DollarSign, Loader2, Plane, AlertTriangle, X, Save, LogOut } from "lucide-react";
-import { motion } from "framer-motion";
+import { Upload, MapPin, Users, DollarSign, Loader2, Plane, AlertTriangle, X, Save, LogOut, Hotel, MapPinIcon } from "lucide-react";
+import ItineraryMap from "./components/ItineraryMap";
 
 function App() {
     const [images, setImages] = useState([]);
@@ -14,6 +13,11 @@ function App() {
     const [itinerary, setItinerary] = useState(null);
     const [reportingPlace, setReportingPlace] = useState(null);
     const [alternatives, setAlternatives] = useState({}); // { placeName: [alt1, alt2] }
+    const [loadingAlternatives, setLoadingAlternatives] = useState(false);
+    const [showingAlternatives, setShowingAlternatives] = useState(null); // placeName with alternatives
+    const [showingHotels, setShowingHotels] = useState(null); // { placeName, lat, lon }
+    const [hotels, setHotels] = useState({}); // { placeName: [hotel1, hotel2] }
+    const [loadingHotels, setLoadingHotels] = useState(false);
 
     const navigate = useNavigate();
     const [user, setUser] = useState(null);
@@ -80,13 +84,68 @@ function App() {
         setReportingPlace(placeName);
     };
 
+    const handleViewHotels = async (placeName, lat, lon) => {
+        setShowingHotels({ placeName, lat, lon });
+        
+        // Check if hotels are already cached
+        if (hotels[placeName]) {
+            return;
+        }
+
+        setLoadingHotels(true);
+
+        try {
+            const formData = new FormData();
+            formData.append("location_name", destination);
+            formData.append("lat", lat);
+            formData.append("lon", lon);
+            formData.append("radius_km", 2);
+
+            console.log("Fetching hotels for:", { placeName, lat, lon });
+
+            const response = await fetch("http://localhost:8000/get_hotels", {
+                method: "POST",
+                body: formData
+            });
+            
+            if (!response.ok) {
+                throw new Error(`Server error: ${response.status} ${response.statusText}`);
+            }
+            
+            const data = await response.json();
+            console.log("Hotels response:", data);
+
+            if (!data.hotels || data.hotels.length === 0) {
+                setHotels(prev => ({
+                    ...prev,
+                    [placeName]: [{ name: "No hotels found nearby", type: "N/A" }]
+                }));
+                setLoadingHotels(false);
+                return;
+            }
+
+            setHotels(prev => ({
+                ...prev,
+                [placeName]: data.hotels
+            }));
+
+        } catch (error) {
+            console.error("Error fetching hotels:", error);
+            setHotels(prev => ({
+                ...prev,
+                [placeName]: [{ name: "Error loading hotels", type: "N/A" }]
+            }));
+        } finally {
+            setLoadingHotels(false);
+        }
+    };
+
     const submitIssue = async (issue) => {
         if (!reportingPlace) return;
 
         const placeName = reportingPlace;
         setReportingPlace(null); // Close modal
-
-        // Optimistic update or loading state could go here
+        setLoadingAlternatives(true);
 
         try {
             const formData = new FormData();
@@ -95,20 +154,37 @@ function App() {
             formData.append("destination", destination);
             formData.append("vibe", itinerary.vibe);
 
+            console.log("Fetching alternatives for:", { placeName, issue, destination, vibe: itinerary.vibe });
+
             const response = await fetch("http://localhost:8000/get_alternatives", {
                 method: "POST",
                 body: formData
             });
+            
+            if (!response.ok) {
+                throw new Error(`Server error: ${response.status} ${response.statusText}`);
+            }
+            
             const data = await response.json();
+            console.log("Alternatives response:", data);
+
+            if (!data.alternatives || data.alternatives.length === 0) {
+                alert("No alternatives found. Please try again.");
+                setLoadingAlternatives(false);
+                return;
+            }
 
             setAlternatives(prev => ({
                 ...prev,
                 [placeName]: data.alternatives
             }));
+            setShowingAlternatives(placeName);
 
         } catch (error) {
             console.error("Error fetching alternatives:", error);
-            alert("Failed to find alternatives.");
+            alert(`Failed to find alternatives: ${error.message}`);
+        } finally {
+            setLoadingAlternatives(false);
         }
     };
 
@@ -154,224 +230,550 @@ function App() {
     };
 
     return (
-        <div className="min-h-screen bg-neutral-950 p-8 text-neutral-200 font-sans">
-            <header className="max-w-7xl mx-auto mb-12 flex justify-between items-center">
-                <div>
-                    <h1 className="text-4xl font-bold bg-gradient-to-r from-teal-400 to-blue-500 bg-clip-text text-transparent">
-                        TravelEase
-                    </h1>
-                    <div className="text-sm text-neutral-500">AI-Powered Group Travel</div>
+        <div className="min-h-screen bg-gradient-to-br from-neutral-950 via-slate-900 to-neutral-950 text-neutral-200 font-sans">
+            {/* Navigation Header */}
+            <header className="sticky top-0 z-40 backdrop-blur-md bg-neutral-950/80 border-b border-neutral-800/50">
+                <div className="max-w-7xl mx-auto px-6 py-4 flex justify-between items-center">
+                    <div>
+                        <h1 className="text-3xl font-bold bg-gradient-to-r from-blue-400 via-cyan-400 to-teal-400 bg-clip-text text-transparent">
+                            TravelEase
+                        </h1>
+                        <p className="text-xs text-neutral-500 mt-1">AI-Powered Travel Planning</p>
+                    </div>
+                    {user && (
+                        <button onClick={handleLogout} className="flex items-center gap-2 px-4 py-2 text-neutral-400 hover:text-blue-300 transition-colors bg-neutral-800/50 rounded-lg hover:bg-neutral-700/50">
+                            <LogOut size={16} /> Logout
+                        </button>
+                    )}
                 </div>
-                {user && (
-                    <button onClick={handleLogout} className="flex items-center gap-2 text-neutral-400 hover:text-white transition-colors">
-                        <LogOut size={16} /> Logout
-                    </button>
-                )}
             </header>
 
-            <main className="max-w-7xl mx-auto space-y-12">
-                {/* INPUT SECTION */}
-                <section>
-                    <h2 className="text-2xl font-bold mb-6">1. Set the Vibe</h2>
-                    <BentoGrid className="max-w-4xl mx-0">
-                        {/* Image Upload Tile */}
-                        <BentoGridItem
-                            title="Upload Vibe Images"
-                            description="Upload photos of places you like to set the mood."
-                            header={
-                                <div className="flex flex-col items-center justify-center h-full min-h-[6rem] rounded-xl bg-neutral-900 border border-neutral-800 border-dashed">
-                                    <input
-                                        type="file"
-                                        multiple
-                                        onChange={handleImageUpload}
-                                        className="hidden"
-                                        id="file-upload"
-                                    />
-                                    <label
-                                        htmlFor="file-upload"
-                                        className="cursor-pointer flex flex-col items-center"
-                                    >
-                                        <Upload className="h-8 w-8 text-neutral-500 mb-2" />
-                                        <span className="text-xs text-neutral-400">
-                                            Click to upload
-                                        </span>
-                                    </label>
-                                </div>
-                            }
-                            className="md:col-span-1"
-                        />
+            <main className="min-h-screen">
+                {/* show either input page or itinerary page */}
+                {!itinerary ? (
+                    <div className="max-w-6xl mx-auto px-6 py-16">
+                        {/* Hero Section */}
+                        <div className="text-center mb-16">
+                            <h2 className="text-5xl font-bold mb-4 bg-gradient-to-r from-blue-300 via-cyan-300 to-teal-300 bg-clip-text text-transparent">
+                                Plan Your Perfect Trip
+                            </h2>
+                            <p className="text-neutral-400 text-lg max-w-2xl mx-auto">
+                                Share your travel vision, and let AI create a personalized itinerary tailored to your dreams
+                            </p>
+                        </div>
 
-                        {/* Preview Tiles */}
-                        {images.map((img, i) => (
-                            <BentoGridItem
-                                key={i}
-                                title={`Vibe Inspiration #${i + 1}`}
-                                description={img.name}
-                                header={
-                                    <div className="h-full min-h-[6rem] rounded-xl overflow-hidden bg-neutral-900">
-                                        <img
-                                            src={URL.createObjectURL(img)}
-                                            alt="preview"
-                                            className="w-full h-full object-cover opacity-70"
+                        {/* Main Form Container */}
+                        <div className="grid lg:grid-cols-5 gap-8">
+                            {/* Left: Image Upload Section */}
+                            <div className="lg:col-span-2">
+                                <div className="bg-gradient-to-br from-neutral-800/50 to-neutral-900/50 backdrop-blur-sm border border-neutral-700/50 rounded-2xl p-8 h-full flex flex-col justify-center">
+                                    <h3 className="text-xl font-semibold mb-6 flex items-center gap-2">
+                                        <Upload className="text-blue-400" size={24} />
+                                        Your Vision
+                                    </h3>
+                                    
+                                    {/* Upload Area */}
+                                    <div className="flex flex-col items-center justify-center border-2 border-dashed border-neutral-600 rounded-xl p-8 text-center hover:border-blue-400 transition-colors cursor-pointer group mb-6">
+                                        <input
+                                            type="file"
+                                            multiple
+                                            onChange={handleImageUpload}
+                                            className="hidden"
+                                            id="file-upload"
                                         />
+                                        <label htmlFor="file-upload" className="flex flex-col items-center cursor-pointer w-full">
+                                            <div className="mb-3 p-3 bg-blue-500/10 rounded-full group-hover:bg-blue-500/20 transition-colors">
+                                                <Upload className="h-8 w-8 text-blue-400" />
+                                            </div>
+                                            <p className="text-neutral-300 font-medium mb-1">Upload inspiration images</p>
+                                            <p className="text-neutral-500 text-sm">Drag & drop or click to browse</p>
+                                            <p className="text-neutral-600 text-xs mt-2">PNG, JPG, WebP • Up to 10MB each</p>
+                                        </label>
                                     </div>
-                                }
-                                className="md:col-span-1"
-                            />
-                        ))}
-                    </BentoGrid>
-                </section>
 
-                <section>
-                    <h2 className="text-2xl font-bold mb-6">2. Mission Control</h2>
-                    <div className="grid grid-cols-1 md:grid-cols-4 gap-4 max-w-5xl">
-                        <div className="bg-neutral-900 p-4 rounded-xl border border-neutral-800 flex items-center space-x-3">
-                            <MapPin className="text-teal-500 shrink-0" />
-                            <input
-                                type="text"
-                                placeholder="Destination"
-                                className="bg-transparent outline-none w-full placeholder:text-neutral-600"
-                                value={destination}
-                                onChange={(e) => setDestination(e.target.value)}
-                            />
-                        </div>
-                        <div className="bg-neutral-900 p-4 rounded-xl border border-neutral-800 flex items-center space-x-3">
-                            <Users className="text-blue-500 shrink-0" />
-                            <input
-                                type="number"
-                                placeholder="People"
-                                className="bg-transparent outline-none w-full placeholder:text-neutral-600"
-                                value={people}
-                                onChange={(e) => setPeople(parseInt(e.target.value) || 1)}
-                            />
-                        </div>
-                        <div className="bg-neutral-900 p-4 rounded-xl border border-neutral-800 flex items-center space-x-3">
-                            <div className="text-purple-500 font-bold shrink-0">Days</div>
-                            <input
-                                type="number"
-                                placeholder="Days"
-                                className="bg-transparent outline-none w-full placeholder:text-neutral-600"
-                                value={days}
-                                onChange={(e) => setDays(parseInt(e.target.value) || 1)}
-                            />
-                        </div>
-                        <div className="bg-neutral-900 p-4 rounded-xl border border-neutral-800 flex items-center space-x-3">
-                            <DollarSign className="text-green-500 shrink-0" />
-                            <input
-                                type="text"
-                                placeholder="Budget"
-                                className="bg-transparent outline-none w-full placeholder:text-neutral-600"
-                                value={budget}
-                                onChange={(e) => setBudget(e.target.value)}
-                            />
+                                    {/* Image Preview Grid */}
+                                    {images.length > 0 && (
+                                        <div className="space-y-3">
+                                            <p className="text-sm text-neutral-400 font-medium">
+                                                {images.length} image{images.length !== 1 ? 's' : ''} uploaded
+                                            </p>
+                                            <div className="grid grid-cols-2 gap-3">
+                                                {images.map((img, i) => (
+                                                    <div key={i} className="relative group rounded-lg overflow-hidden">
+                                                        <img
+                                                            src={URL.createObjectURL(img)}
+                                                            className="h-20 w-full object-cover rounded-lg"
+                                                        />
+                                                        <button
+                                                            onClick={() => setImages(images.filter((_, idx) => idx !== i))}
+                                                            className="absolute top-1 right-1 bg-red-500/80 hover:bg-red-600 rounded-full p-1 opacity-0 group-hover:opacity-100 transition-opacity"
+                                                        >
+                                                            <X size={14} className="text-white" />
+                                                        </button>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+
+                            {/* Right: Form Inputs */}
+                            <div className="lg:col-span-3">
+                                <div className="bg-gradient-to-br from-neutral-800/50 to-neutral-900/50 backdrop-blur-sm border border-neutral-700/50 rounded-2xl p-8">
+                                    <h3 className="text-xl font-semibold mb-8">Your Travel Details</h3>
+
+                                    <div className="space-y-6">
+                                        {/* Destination Input */}
+                                        <div>
+                                            <label className="block text-sm font-medium text-neutral-300 mb-3 flex items-center gap-2">
+                                                <MapPin size={18} className="text-blue-400" />
+                                                Destination
+                                            </label>
+                                            <input
+                                                type="text"
+                                                placeholder="e.g., Paris, Tokyo, New York..."
+                                                className="w-full bg-neutral-700/30 border border-neutral-600 rounded-xl px-5 py-3.5 text-white placeholder:text-neutral-500 outline-none transition-all duration-300 focus:border-blue-400 focus:bg-neutral-700/50 focus:ring-1 focus:ring-blue-400/20"
+                                                value={destination}
+                                                onChange={(e) => setDestination(e.target.value)}
+                                            />
+                                        </div>
+
+                                        {/* Days and People Row */}
+                                        <div className="grid grid-cols-2 gap-6">
+                                            {/* Days Input */}
+                                            <div>
+                                                <label className="block text-sm font-medium text-neutral-300 mb-3 flex items-center gap-2">
+                                                    <Plane size={18} className="text-teal-400" />
+                                                    Days
+                                                </label>
+                                                <div className="flex items-center gap-3">
+                                                    <button
+                                                        onClick={() => setDays(Math.max(1, days - 1))}
+                                                        className="w-10 h-10 rounded-lg bg-neutral-700/30 border border-neutral-600 hover:border-teal-400 flex items-center justify-center transition-colors"
+                                                    >
+                                                        −
+                                                    </button>
+                                                    <input
+                                                        type="number"
+                                                        className="flex-1 bg-neutral-700/30 border border-neutral-600 rounded-xl px-4 py-3 text-white text-center outline-none transition-all focus:border-teal-400 focus:ring-1 focus:ring-teal-400/20"
+                                                        value={days}
+                                                        onChange={(e) => setDays(Math.max(1, parseInt(e.target.value) || 1))}
+                                                        min="1"
+                                                    />
+                                                    <button
+                                                        onClick={() => setDays(days + 1)}
+                                                        className="w-10 h-10 rounded-lg bg-neutral-700/30 border border-neutral-600 hover:border-teal-400 flex items-center justify-center transition-colors"
+                                                    >
+                                                        +
+                                                    </button>
+                                                </div>
+                                            </div>
+
+                                            {/* People Input */}
+                                            <div>
+                                                <label className="block text-sm font-medium text-neutral-300 mb-3 flex items-center gap-2">
+                                                    <Users size={18} className="text-cyan-400" />
+                                                    Travelers
+                                                </label>
+                                                <div className="flex items-center gap-3">
+                                                    <button
+                                                        onClick={() => setPeople(Math.max(1, people - 1))}
+                                                        className="w-10 h-10 rounded-lg bg-neutral-700/30 border border-neutral-600 hover:border-cyan-400 flex items-center justify-center transition-colors"
+                                                    >
+                                                        −
+                                                    </button>
+                                                    <input
+                                                        type="number"
+                                                        className="flex-1 bg-neutral-700/30 border border-neutral-600 rounded-xl px-4 py-3 text-white text-center outline-none transition-all focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400/20"
+                                                        value={people}
+                                                        onChange={(e) => setPeople(Math.max(1, parseInt(e.target.value) || 1))}
+                                                        min="1"
+                                                    />
+                                                    <button
+                                                        onClick={() => setPeople(people + 1)}
+                                                        className="w-10 h-10 rounded-lg bg-neutral-700/30 border border-neutral-600 hover:border-cyan-400 flex items-center justify-center transition-colors"
+                                                    >
+                                                        +
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        {/* Budget Input */}
+                                        <div>
+                                            <label className="block text-sm font-medium text-neutral-300 mb-3 flex items-center gap-2">
+                                                <DollarSign size={18} className="text-green-400" />
+                                                Budget per Person (USD)
+                                            </label>
+                                            <input
+                                                type="text"
+                                                placeholder="e.g., $500-1000 or just 500"
+                                                className="w-full bg-neutral-700/30 border border-neutral-600 rounded-xl px-5 py-3.5 text-white placeholder:text-neutral-500 outline-none transition-all duration-300 focus:border-green-400 focus:bg-neutral-700/50 focus:ring-1 focus:ring-green-400/20"
+                                                value={budget}
+                                                onChange={(e) => setBudget(e.target.value)}
+                                            />
+                                        </div>
+
+                                        {/* Generate Button */}
+                                        <button
+                                            onClick={generateItinerary}
+                                            disabled={loading || !destination}
+                                            className="w-full mt-8 px-8 py-4 bg-gradient-to-r from-blue-500 to-cyan-500 hover:from-blue-600 hover:to-cyan-600 text-white rounded-xl font-semibold flex items-center justify-center gap-2 transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed hover:shadow-lg hover:shadow-blue-500/20"
+                                        >
+                                            {loading ? (
+                                                <>
+                                                    <Loader2 className="animate-spin" size={20} />
+                                                    <span>Creating Your Adventure...</span>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <Plane size={20} />
+                                                    <span>Generate Itinerary</span>
+                                                </>
+                                            )}
+                                        </button>
+
+                                        {/* Info Message */}
+                                        <p className="text-xs text-neutral-500 text-center pt-4">
+                                            Powered by AI • Customized with your preferences
+                                        </p>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
                     </div>
-
-                    <button
-                        onClick={generateItinerary}
-                        disabled={loading}
-                        className="mt-6 px-8 py-3 bg-teal-600 rounded-full font-bold hover:bg-teal-500 transition-colors flex items-center space-x-2 disabled:opacity-50"
-                    >
-                        {loading ? <Loader2 className="animate-spin" /> : <Plane />}
-                        <span>Generate Itinerary</span>
-                    </button>
-                </section>
-
-                {/* RESULTS SECTION */}
-                {itinerary && (
-                    <section>
-                        <div className="flex justify-between items-center mb-6">
-                            <h2 className="text-2xl font-bold">3. The Plan - {itinerary.vibe} Vibes</h2>
-                            <button
-                                onClick={handleSaveItinerary}
-                                className="flex items-center gap-2 px-4 py-2 bg-neutral-800 hover:bg-neutral-700 rounded-lg text-sm font-semibold transition-colors border border-neutral-700"
+                ) : (
+                    <div className="min-h-screen">
+                        {/* Hero Banner */}
+                        {images[0] && (
+                            <div
+                                className="h-80 bg-center bg-cover relative"
+                                style={{ backgroundImage: `url(${URL.createObjectURL(images[0])})` }}
                             >
-                                <Save size={16} /> Save Plan
-                            </button>
-                        </div>
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                                <div className="absolute inset-0 bg-gradient-to-t from-neutral-950 via-neutral-950/50 to-transparent"></div>
+                                <div className="absolute inset-0 flex items-center justify-center">
+                                    <div className="text-center">
+                                        <h1 className="text-5xl font-bold mb-3 bg-gradient-to-r from-blue-300 via-cyan-300 to-teal-300 bg-clip-text text-transparent">
+                                            {destination}
+                                        </h1>
+                                        <div className="flex items-center justify-center gap-6 text-neutral-300">
+                                            <span className="flex items-center gap-2"><Plane size={18} className="text-blue-400" /> {days} Days</span>
+                                            <span className="flex items-center gap-2"><Users size={18} className="text-cyan-400" /> {people} People</span>
+                                            <span className="flex items-center gap-2"><DollarSign size={18} className="text-green-400" /> {budget || "No limit"}</span>
+                                        </div>
+                                        {itinerary.vibe && (
+                                            <p className="mt-4 text-neutral-400 text-lg italic">Vibe: {itinerary.vibe}</p>
+                                        )}
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Itinerary Content */}
+                        <div className="max-w-5xl mx-auto px-6 py-16">
+                            {/* Map Display */}
+                            <div className="mb-12">
+                                <h2 className="text-2xl font-bold text-neutral-100 mb-6 flex items-center gap-2">
+                                    <MapPin size={24} className="text-blue-400" />
+                                    Your Journey Map
+                                </h2>
+                                <ItineraryMap itinerary={itinerary} />
+                            </div>
+
+                            {/* Itinerary Details */}
                             {Object.entries(itinerary.itinerary).map(([day, places]) => (
-                                <div key={day} className="bg-neutral-900 border border-neutral-800 rounded-xl p-6">
-                                    <h3 className="text-xl font-bold text-teal-400 mb-4">{day}</h3>
+                                <div key={day} className="mb-12">
+                                    {/* Day Header */}
+                                    <div className="flex items-center gap-4 mb-8">
+                                        <div className="flex items-center justify-center w-12 h-12 rounded-lg bg-gradient-to-br from-blue-500 to-cyan-500">
+                                            <span className="text-white font-bold text-lg">{day.match(/\d+/)?.[0] || day}</span>
+                                        </div>
+                                        <h2 className="text-3xl font-bold text-neutral-100">{day}</h2>
+                                    </div>
+
+                                    {/* Places Grid */}
                                     <div className="space-y-4">
                                         {places.map((place, idx) => (
-                                            <div key={idx} className="flex flex-col space-y-2">
-                                                <div className="flex items-start space-x-3">
-                                                    <div className="w-2 h-2 mt-2 rounded-full bg-neutral-600 shrink-0" />
+                                            <div
+                                                key={idx}
+                                                className="group bg-gradient-to-br from-neutral-800/50 to-neutral-900/50 border border-neutral-700/50 rounded-xl p-6 hover:border-blue-500/50 transition-all duration-300 hover:shadow-lg hover:shadow-blue-500/10"
+                                            >
+                                                <div className="flex items-start justify-between gap-4">
                                                     <div className="flex-1">
-                                                        <div className="font-semibold flex items-center justify-between">
-                                                            <div className="flex items-center gap-2">
-                                                                {place.arrival_time && (
-                                                                    <span className="text-xs font-mono text-purple-400 bg-purple-900/30 px-1 rounded">
-                                                                        {place.arrival_time}
-                                                                    </span>
-                                                                )}
-                                                                {place.name}
-                                                                {place.estimated_cost && (
-                                                                    <span className="text-[10px] bg-green-900 text-green-300 px-1.5 py-0.5 rounded border border-green-800">
-                                                                        {place.estimated_cost}
-                                                                    </span>
-                                                                )}
-                                                            </div>
+                                                        {/* Place Name */}
+                                                        <h3 className="text-lg font-semibold text-neutral-100 mb-3 group-hover:text-blue-300 transition-colors">
+                                                            {place.name}
+                                                        </h3>
+
+                                                        {/* Place Details */}
+                                                        <div className="flex flex-wrap gap-4 text-sm text-neutral-400">
+                                                            {place.arrival_time && (
+                                                                <div className="flex items-center gap-2">
+                                                                    <div className="w-2 h-2 rounded-full bg-blue-400"></div>
+                                                                    <span>{place.arrival_time}</span>
+                                                                </div>
+                                                            )}
+                                                            {place.estimated_cost && (
+                                                                <div className="flex items-center gap-2">
+                                                                    <div className="w-2 h-2 rounded-full bg-green-400"></div>
+                                                                    <span>{place.estimated_cost}</span>
+                                                                </div>
+                                                            )}
+                                                            {place.time_spent && (
+                                                                <div className="flex items-center gap-2">
+                                                                    <div className="w-2 h-2 rounded-full bg-cyan-400"></div>
+                                                                    <span>{place.time_spent}</span>
+                                                                </div>
+                                                            )}
+                                                        </div>
+
+                                                        {/* Description */}
+                                                        {place.description && (
+                                                            <p className="mt-3 text-neutral-400 text-sm leading-relaxed">
+                                                                {place.description}
+                                                            </p>
+                                                        )}
+                                                    </div>
+
+                                                    {/* Report Button */}
+                                                    <div className="flex-shrink-0 flex gap-2">
+                                                        {/* View Hotels Button */}
+                                                        {place.lat && place.lon && (
                                                             <button
-                                                                onClick={() => handleReportIssue(place.name)}
-                                                                className="text-neutral-500 hover:text-red-400 transition-colors p-1"
-                                                                title="Report Issue"
+                                                                onClick={() => handleViewHotels(place.name, place.lat, place.lon)}
+                                                                className="flex-shrink-0 p-2.5 text-neutral-500 hover:text-purple-400 hover:bg-purple-500/10 rounded-lg transition-all duration-200"
+                                                                title="View Hotels"
                                                             >
-                                                                <AlertTriangle size={14} />
+                                                                <Hotel size={18} />
                                                             </button>
-                                                        </div>
-                                                        <div className="text-xs text-neutral-500">
-                                                            {Object.entries(place.tags)
-                                                                .slice(0, 3)
-                                                                .map(([k, v]) => `${k}=${v}`)
-                                                                .join(", ")}
-                                                        </div>
+                                                        )}
+
+                                                        {/* Report Button */}
+                                                        <button
+                                                            onClick={() => handleReportIssue(place.name)}
+                                                            className="flex-shrink-0 p-2.5 text-neutral-500 hover:text-orange-400 hover:bg-orange-500/10 rounded-lg transition-all duration-200"
+                                                            title="Report Issue"
+                                                        >
+                                                            <AlertTriangle size={18} />
+                                                        </button>
                                                     </div>
                                                 </div>
-
-                                                {/* Alternatives Display */}
-                                                {alternatives[place.name] && (
-                                                    <div className="ml-5 p-3 bg-neutral-800 rounded-lg space-y-2 border border-neutral-700">
-                                                        <div className="text-xs font-bold text-teal-400">Suggested Alternatives:</div>
-                                                        {alternatives[place.name].map((alt, i) => (
-                                                            <div key={i} className="text-xs flex justify-between">
-                                                                <span>{alt.name} <span className="text-neutral-500">({alt.reason})</span></span>
-                                                                {alt.estimated_cost && <span className="text-green-400">{alt.estimated_cost}</span>}
-                                                            </div>
-                                                        ))}
-                                                    </div>
-                                                )}
                                             </div>
                                         ))}
                                     </div>
                                 </div>
                             ))}
+
+                            {/* Action Buttons */}
+                            <div className="flex gap-4 justify-center mt-16 pt-8 border-t border-neutral-700/50">
+                                <button
+                                    onClick={handleSaveItinerary}
+                                    className="px-8 py-3.5 bg-gradient-to-r from-blue-500 to-cyan-500 hover:from-blue-600 hover:to-cyan-600 text-white rounded-xl font-semibold flex items-center gap-2 transition-all duration-300 hover:shadow-lg hover:shadow-blue-500/20"
+                                >
+                                    <Save size={18} />
+                                    Save Itinerary
+                                </button>
+                                <button
+                                    onClick={() => setItinerary(null)}
+                                    className="px-8 py-3.5 bg-neutral-800 hover:bg-neutral-700 text-neutral-100 rounded-xl font-semibold transition-all duration-300"
+                                >
+                                    Edit Plan
+                                </button>
+                            </div>
                         </div>
-                    </section>
+                    </div>
                 )}
                 {/* REPORT ISSUE MODAL */}
                 {reportingPlace && (
-                    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
-                        <div className="bg-neutral-900 border border-neutral-800 p-6 rounded-2xl w-full max-w-sm shadow-2xl">
-                            <div className="flex justify-between items-center mb-4">
-                                <h3 className="text-xl font-bold">Report Issue</h3>
-                                <button onClick={() => setReportingPlace(null)}><X size={20} /></button>
+                    <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
+                        <div className="bg-gradient-to-br from-neutral-800 to-neutral-900 border border-neutral-700/50 p-8 rounded-2xl w-full max-w-sm shadow-2xl">
+                            <div className="flex justify-between items-start mb-6">
+                                <div>
+                                    <h3 className="text-2xl font-bold text-neutral-100">Report Issue</h3>
+                                    <p className="text-neutral-500 text-sm mt-1">Help us improve this location</p>
+                                </div>
+                                <button
+                                    onClick={() => setReportingPlace(null)}
+                                    className="text-neutral-400 hover:text-neutral-300 transition-colors p-1"
+                                >
+                                    <X size={24} />
+                                </button>
                             </div>
-                            <p className="text-sm text-neutral-400 mb-4">
-                                What's wrong at <span className="text-white font-semibold">{reportingPlace}</span>?
+
+                            <p className="text-neutral-400 mb-6 text-sm">
+                                What's the issue at <span className="text-blue-300 font-semibold">{reportingPlace}</span>?
                             </p>
+
                             <div className="grid grid-cols-2 gap-3">
-                                {["Rain / Weather", "Closed", "Too Crowded", "Running Late", "Don't like it", "Too Expensive"].map(issue => (
+                                {[
+                                    { label: "🌧️ Weather", value: "Rain / Weather" },
+                                    { label: "⛔ Closed", value: "Closed" },
+                                    { label: "👥 Too Crowded", value: "Too Crowded" },
+                                    { label: "⏰ Running Late", value: "Running Late" },
+                                    { label: "👎 Don't Like", value: "Don't like it" },
+                                    { label: "💰 Expensive", value: "Too Expensive" },
+                                ].map(issue => (
                                     <button
-                                        key={issue}
-                                        onClick={() => submitIssue(issue)}
-                                        className="p-3 bg-neutral-800 hover:bg-neutral-700 rounded-xl text-sm font-medium transition-colors text-left"
+                                        key={issue.value}
+                                        onClick={() => submitIssue(issue.value)}
+                                        disabled={loadingAlternatives}
+                                        className="p-4 bg-neutral-700/30 hover:bg-neutral-600/50 border border-neutral-600/50 hover:border-blue-400/50 rounded-xl text-sm font-medium transition-all duration-200 text-neutral-300 hover:text-blue-300 text-center disabled:opacity-50 disabled:cursor-not-allowed"
                                     >
-                                        {issue}
+                                        {loadingAlternatives ? <Loader2 className="inline animate-spin" size={16} /> : issue.label}
                                     </button>
                                 ))}
                             </div>
+                        </div>
+                    </div>
+                )}
+
+                {/* ALTERNATIVES DISPLAY MODAL */}
+                {showingAlternatives && alternatives[showingAlternatives] && (
+                    <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
+                        <div className="bg-gradient-to-br from-neutral-800 to-neutral-900 border border-neutral-700/50 p-8 rounded-2xl w-full max-w-lg shadow-2xl">
+                            <div className="flex justify-between items-start mb-6">
+                                <div>
+                                    <h3 className="text-2xl font-bold text-neutral-100">✨ Alternative Suggestions</h3>
+                                    <p className="text-neutral-500 text-sm mt-1">Here are better options for you</p>
+                                </div>
+                                <button
+                                    onClick={() => setShowingAlternatives(null)}
+                                    className="text-neutral-400 hover:text-neutral-300 transition-colors p-1"
+                                >
+                                    <X size={24} />
+                                </button>
+                            </div>
+
+                            <p className="text-neutral-400 mb-6 text-sm">
+                                Instead of <span className="text-orange-300 font-semibold">{showingAlternatives}</span>, try:
+                            </p>
+
+                            <div className="space-y-4">
+                                {alternatives[showingAlternatives]?.map((alt, idx) => (
+                                    <div key={idx} className="bg-neutral-700/30 border border-neutral-600/50 rounded-xl p-5 hover:border-green-400/50 transition-all duration-200">
+                                        <div className="flex items-start justify-between gap-3">
+                                            <div className="flex-1">
+                                                <h4 className="text-lg font-semibold text-green-300 mb-2">{alt.name}</h4>
+                                                <p className="text-neutral-400 text-sm mb-2">{alt.reason}</p>
+                                                {alt.estimated_cost && (
+                                                    <div className="flex items-center gap-2 text-sm">
+                                                        <DollarSign size={14} className="text-green-400" />
+                                                        <span className="text-neutral-300">{alt.estimated_cost}</span>
+                                                    </div>
+                                                )}
+                                            </div>
+                                            <div className="text-2xl">🎯</div>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+
+                            <button
+                                onClick={() => setShowingAlternatives(null)}
+                                className="w-full mt-6 px-6 py-3 bg-gradient-to-r from-green-500 to-emerald-500 hover:from-green-600 hover:to-emerald-600 text-white rounded-xl font-semibold transition-all duration-300 hover:shadow-lg hover:shadow-green-500/20"
+                            >
+                                Got it, thanks!
+                            </button>
+                        </div>
+                    </div>
+                )}
+
+                {/* HOTELS DISPLAY MODAL */}
+                {showingHotels && hotels[showingHotels.placeName] && (
+                    <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
+                        <div className="bg-gradient-to-br from-neutral-800 to-neutral-900 border border-neutral-700/50 p-8 rounded-2xl w-full max-w-2xl shadow-2xl max-h-[80vh] overflow-y-auto">
+                            <div className="flex justify-between items-start mb-6">
+                                <div>
+                                    <h3 className="text-2xl font-bold text-neutral-100 flex items-center gap-2">
+                                        <Hotel size={24} className="text-purple-400" />
+                                        Hotels Near {showingHotels.placeName}
+                                    </h3>
+                                    <p className="text-neutral-500 text-sm mt-1">Browse accommodation options</p>
+                                </div>
+                                <button
+                                    onClick={() => setShowingHotels(null)}
+                                    className="text-neutral-400 hover:text-neutral-300 transition-colors p-1"
+                                >
+                                    <X size={24} />
+                                </button>
+                            </div>
+
+                            <div className="space-y-4">
+                                {loadingHotels ? (
+                                    <div className="flex items-center justify-center py-8">
+                                        <Loader2 size={24} className="text-purple-400 animate-spin" />
+                                        <span className="ml-3 text-neutral-400">Loading hotels...</span>
+                                    </div>
+                                ) : hotels[showingHotels.placeName]?.length > 0 ? (
+                                    hotels[showingHotels.placeName].map((hotel, idx) => (
+                                        <div key={idx} className="bg-neutral-700/30 border border-neutral-600/50 rounded-xl p-5 hover:border-purple-400/50 transition-all duration-200">
+                                            <div className="flex items-start justify-between gap-3">
+                                                <div className="flex-1">
+                                                    <div className="flex items-center gap-2 mb-2">
+                                                        <h4 className="text-lg font-semibold text-purple-300">{hotel.name}</h4>
+                                                        {hotel.rating && (
+                                                            <span className="text-xs bg-yellow-500/20 text-yellow-300 px-2 py-1 rounded">⭐ {hotel.rating}</span>
+                                                        )}
+                                                        {hotel.type && (
+                                                            <span className="text-xs bg-blue-500/20 text-blue-300 px-2 py-1 rounded capitalize">
+                                                                {hotel.type.replace('_', ' ')}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    
+                                                    {hotel.description && (
+                                                        <p className="text-neutral-400 text-sm mb-3">{hotel.description}</p>
+                                                    )}
+                                                    
+                                                    {/* Price */}
+                                                    {hotel.estimated_price_per_night && (
+                                                        <div className="flex items-center gap-2 text-sm mb-3">
+                                                            <DollarSign size={14} className="text-green-400" />
+                                                            <span className="text-neutral-300 font-semibold">{hotel.estimated_price_per_night}/night</span>
+                                                        </div>
+                                                    )}
+                                                    
+                                                    {/* Amenities */}
+                                                    {hotel.amenities && hotel.amenities.length > 0 && (
+                                                        <div className="flex flex-wrap gap-2">
+                                                            {hotel.amenities.map((amenity, amenity_idx) => (
+                                                                <span key={amenity_idx} className="text-xs bg-neutral-600/50 text-neutral-300 px-2.5 py-1 rounded-full">
+                                                                    ✓ {amenity}
+                                                                </span>
+                                                            ))}
+                                                        </div>
+                                                    )}
+
+                                                    {/* Contact info if available */}
+                                                    {(hotel.website || hotel.phone) && (
+                                                        <div className="mt-3 pt-3 border-t border-neutral-600/30 text-xs text-neutral-400 space-y-1">
+                                                            {hotel.website && (
+                                                                <p>🌐 Website: <span className="text-blue-300">{hotel.website}</span></p>
+                                                            )}
+                                                            {hotel.phone && (
+                                                                <p>📞 Phone: <span className="text-blue-300">{hotel.phone}</span></p>
+                                                            )}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                                <div className="text-2xl">🏨</div>
+                                            </div>
+                                        </div>
+                                    ))
+                                ) : (
+                                    <div className="text-center py-8 text-neutral-400">
+                                        <p>No hotels found for this location</p>
+                                    </div>
+                                )}
+                            </div>
+
+                            <button
+                                onClick={() => setShowingHotels(null)}
+                                className="w-full mt-6 px-6 py-3 bg-gradient-to-r from-purple-500 to-indigo-500 hover:from-purple-600 hover:to-indigo-600 text-white rounded-xl font-semibold transition-all duration-300 hover:shadow-lg hover:shadow-purple-500/20"
+                            >
+                                Close
+                            </button>
                         </div>
                     </div>
                 )}

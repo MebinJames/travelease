@@ -2,12 +2,173 @@
 @tailwind components;
 @tailwind utilities;
 
+@layer base {
+  body {
+    @apply bg-gradient-to-br from-neutral-950 via-slate-900 to-neutral-950 text-white font-sans antialiased;
+    overflow-x: hidden;
+  }
+
+  ::selection {
+    @apply bg-blue-500/30 text-white;
+  }
+
+  /* Smooth scrolling */
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
+@layer components {
+
+  /* Glassmorphism cards */
+  .glass {
+    background: rgba(255, 255, 255, 0.04);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .glass-strong {
+    background: rgba(255, 255, 255, 0.07);
+    backdrop-filter: blur(30px);
+    -webkit-backdrop-filter: blur(30px);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+
+  /* Gradient backgrounds */
+  .bg-mesh {
+    background:
+      radial-gradient(ellipse at 20% 0%, rgba(99, 102, 241, 0.15) 0%, transparent 50%),
+      radial-gradient(ellipse at 80% 100%, rgba(168, 85, 247, 0.1) 0%, transparent 50%),
+      radial-gradient(ellipse at 50% 50%, rgba(6, 8, 16, 1) 0%, rgba(6, 8, 16, 1) 100%);
+  }
+
+  .bg-mesh-alt {
+    background:
+      radial-gradient(ellipse at 80% 0%, rgba(99, 102, 241, 0.12) 0%, transparent 50%),
+      radial-gradient(ellipse at 20% 80%, rgba(245, 158, 11, 0.08) 0%, transparent 50%),
+      radial-gradient(ellipse at 50% 50%, rgba(6, 8, 16, 1) 0%, rgba(6, 8, 16, 1) 100%);
+  }
+
+  /* Input styling */
+  .input-field {
+    @apply w-full bg-neutral-700/30 border border-neutral-600 rounded-xl px-4 py-3.5 text-white placeholder:text-neutral-500 outline-none transition-all duration-300;
+  }
+
+  .input-field:focus {
+    @apply border-blue-400 bg-neutral-700/50;
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1);
+  }
+
+  /* Button styles */
+  .btn-primary {
+    @apply relative px-8 py-3.5 bg-gradient-to-r from-blue-500 to-cyan-500 rounded-xl font-semibold text-white hover:from-blue-600 hover:to-cyan-600 transition-all duration-300 shadow-lg shadow-blue-500/25 hover:shadow-blue-400/30 active:scale-[0.98];
+  }
+
+  .btn-secondary {
+    @apply px-6 py-3 glass rounded-xl font-medium text-neutral-300 hover:bg-white/[0.08] hover:text-white transition-all duration-300 border border-neutral-700/50;
+  }
+
+  /* Upload area styles */
+  .upload-area {
+    @apply flex flex-col items-center justify-center border-2 border-dashed border-neutral-600 rounded-xl p-8 text-center transition-all duration-300 cursor-pointer;
+  }
+
+  .upload-area:hover {
+    @apply border-blue-400 bg-blue-500/5;
+  }
+
+  /* Card hover effect */
+  .card-hover {
+    @apply transition-all duration-300 hover:shadow-lg hover:shadow-blue-500/10;
+  }
+
+  /* Smooth fade-in animation */
+  @keyframes fadeIn {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .animate-fade-in {
+    animation: fadeIn 0.5s ease-out;
+  }
+
+  /* Timeline */
+  .timeline-line {
+    @apply absolute left-[23px] top-12 bottom-0 w-[2px] bg-gradient-to-b from-blue-500/50 via-blue-400/20 to-transparent;
+  }
+
+  /* Status badge */
+  .badge {
+    @apply inline-flex items-center px-3 py-1 rounded-full text-sm font-medium transition-colors;
+  }
+
+  .badge-primary {
+    @apply badge bg-blue-500/10 text-blue-300 border border-blue-500/30;
+  }
+
+  .badge-success {
+    @apply badge bg-green-500/10 text-green-300 border border-green-500/30;
+  }
+
+  .badge-warning {
+    @apply badge bg-orange-500/10 text-orange-300 border border-orange-500/30;
+  }
+}
+
 @layer utilities {
   .scrollbar-hide::-webkit-scrollbar {
-      display: none;
+    display: none;
   }
+
   .scrollbar-hide {
-      -ms-overflow-style: none;
-      scrollbar-width: none;
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  .text-gradient {
+    @apply bg-clip-text text-transparent bg-gradient-to-r from-blue-300 via-cyan-300 to-teal-300;
+  }
+
+  .text-gradient-warm {
+    @apply bg-clip-text text-transparent bg-gradient-to-r from-orange-300 to-red-300;
+  }
+
+  /* Backdrop blur utilities */
+  .backdrop-blur-xs {
+    backdrop-filter: blur(2px);
+    -webkit-backdrop-filter: blur(2px);
+  }
+
+  /* Smooth transitions */
+  .transition-smooth {
+    @apply transition-all duration-300 ease-in-out;
+  }
+
+  /* Container max widths */
+  .container-xs {
+    @apply max-w-md;
+  }
+
+  .container-sm {
+    @apply max-w-lg;
+  }
+
+  .container-md {
+    @apply max-w-2xl;
+  }
+
+  .container-lg {
+    @apply max-w-4xl;
+  }
+
+  .container-xl {
+    @apply max-w-6xl;
   }
 }

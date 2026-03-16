@@ -7,5 +7,5 @@ scikit-learn
 pillow
 torch
 torchvision
-google-genai
+google-generativeai  # legacy package, consider migrating to google-genai or google.genai
 python-dotenv
