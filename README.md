@@ -43,3 +43,13 @@ Modern AI-powered travel planner that generates itineraries based on "vibes" ext
 ## Architecture
 - **Frontend**: React, Vite, Tailwind CSS, Framer Motion.
 - **Backend**: FastAPI, PyTorch (EfficientNet), Scikit-Learn (K-Means), Overpass API.
+
+## Changelog
+- **2026-07-01**: Updated backend files and dependencies.
+    - Modified: `backend/geo_engine.py`, `backend/main.py`, `backend/ml_engine.py` — improvements to POI fetching, weather-aware routing, and vibe extraction.
+    - Requirements: added `timm`, `open-clip-torch`, `google-genai`, `googlemaps`, and `ortools` to `backend/requirements.txt` to reflect new imports used by the backend.
+
+Install updated backend dependencies:
+```bash
+pip install -r backend/requirements.txt
+```

@@ -9,3 +9,8 @@ torch
 torchvision
 google-generativeai  # legacy package, consider migrating to google-genai or google.genai
 python-dotenv
+google-genai
+googlemaps
+ortools
+timm
+open-clip-torch
