@@ -25,6 +25,13 @@ Modern AI-powered travel planner that generates itineraries based on "vibes" ext
     pip install -r backend/requirements.txt
     ```
 
+3.  **Environment variables**: copy `.env.example` to `.env` and fill in your keys.
+    ```bash
+    cp .env.example .env
+    ```
+
+Working on this with someone else? See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Running the App
 
 1.  **Start Backend**:
