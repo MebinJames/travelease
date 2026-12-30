@@ -4,6 +4,20 @@ import { supabase } from "./supabaseClient";
 import { Upload, MapPin, Users, DollarSign, Loader2, Plane, AlertTriangle, X, Save, LogOut, Hotel, MapPinIcon } from "lucide-react";
 import ItineraryMap from "./components/ItineraryMap";
 
+// Backend address. Override with VITE_API_URL in .env if it runs elsewhere.
+const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
+
+// Weather options for the itinerary. "live" uses the real forecast; the others
+// are mock scenarios from backend/demo_data.py, handy for demos.
+const WEATHER_OPTIONS = [
+    { value: "live", label: "Live forecast" },
+    { value: "rain_day1", label: "Demo: rain all of Day 1" },
+    { value: "rain_afternoons", label: "Demo: storms every afternoon" },
+    { value: "clear", label: "Demo: clear every day" },
+];
+
+const vibeOf = (itin) => itin?.vibe || itin?.vibes?.[0] || "tourist";
+
 function App() {
     const [images, setImages] = useState([]);
     const [destination, setDestination] = useState("");
@@ -51,7 +65,7 @@ function App() {
         if (DEV_MODE) {
             // In dev mode, just save to localStorage
             const saved = JSON.parse(localStorage.getItem('itineraries') || '[]');
-            saved.push({ destination, vibe: itinerary.vibe, days, plan_json: itinerary, timestamp: Date.now() });
+            saved.push({ destination, vibe: vibeOf(itinerary), days, plan_json: itinerary, timestamp: Date.now() });
             localStorage.setItem('itineraries', JSON.stringify(saved));
             alert("Itinerary saved to localStorage (dev mode)!");
             return;
@@ -61,7 +75,7 @@ function App() {
             const { error } = await supabase.from('itineraries').insert({
                 user_id: user.id,
                 destination: destination,
-                vibe: itinerary.vibe,
+                vibe: vibeOf(itinerary),
                 days: days,
                 plan_json: itinerary
             });
@@ -79,6 +93,7 @@ function App() {
     };
 
     const [people, setPeople] = useState(1);
+    const [weatherScenario, setWeatherScenario] = useState("live");
 
     const handleReportIssue = (placeName) => {
         setReportingPlace(placeName);
@@ -103,7 +118,7 @@ function App() {
 
             console.log("Fetching hotels for:", { placeName, lat, lon });
 
-            const response = await fetch("http://localhost:8000/get_hotels", {
+            const response = await fetch(`${API_URL}/get_hotels`, {
                 method: "POST",
                 body: formData
             });
@@ -152,11 +167,11 @@ function App() {
             formData.append("place_name", placeName);
             formData.append("issue", issue);
             formData.append("destination", destination);
-            formData.append("vibe", itinerary.vibe);
+            formData.append("vibe", vibeOf(itinerary));
 
-            console.log("Fetching alternatives for:", { placeName, issue, destination, vibe: itinerary.vibe });
+            console.log("Fetching alternatives for:", { placeName, issue, destination, vibe: vibeOf(itinerary) });
 
-            const response = await fetch("http://localhost:8000/get_alternatives", {
+            const response = await fetch(`${API_URL}/get_alternatives`, {
                 method: "POST",
                 body: formData
             });
@@ -192,8 +207,11 @@ function App() {
         setImages([...images, ...e.target.files]);
     };
 
-    const generateItinerary = async () => {
-        if (!destination) {
+    // opts.demo = true uses the backend's bundled Kochi sample places (no API keys needed).
+    const generateItinerary = async (opts = {}) => {
+        const isDemo = opts.demo === true;
+        const scenario = opts.weatherScenario || weatherScenario;
+        if (!isDemo && !destination) {
             alert("Please enter a destination");
             return;
         }
@@ -203,27 +221,30 @@ function App() {
         images.forEach((image) => {
             formData.append("files", image);
         });
-        formData.append("destination", destination);
+        formData.append("destination", isDemo ? "Kochi" : destination);
         formData.append("days", days);
+        formData.append("demo", isDemo ? "true" : "false");
+        formData.append("weather_scenario", scenario);
         formData.append("people", people);
         formData.append("budget", budget);
 
         try {
-            const response = await fetch("http://localhost:8000/generate_itinerary", {
+            const response = await fetch(`${API_URL}/generate_itinerary`, {
                 method: "POST",
                 body: formData,
             });
             if (!response.ok) {
-                const errData = await response.json();
+                const errData = await response.json().catch(() => ({}));
                 console.error("Server Error:", errData);
-                alert(`Error: ${JSON.stringify(errData)}`);
+                alert(errData.detail ? `Couldn't plan the trip: ${errData.detail}` : `Error: ${response.status}`);
                 return;
             }
             const data = await response.json();
+            if (isDemo) setDestination(data.destination);
             setItinerary(data);
         } catch (error) {
             console.error("Error generating itinerary:", error);
-            alert("Failed to connect to server.");
+            alert(`Failed to connect to the TravelEase backend at ${API_URL}. Is it running?`);
         } finally {
             setLoading(false);
         }
@@ -417,7 +438,7 @@ function App() {
 
                                         {/* Generate Button */}
                                         <button
-                                            onClick={generateItinerary}
+                                            onClick={() => generateItinerary()}
                                             disabled={loading || !destination}
                                             className="w-full mt-8 px-8 py-4 bg-gradient-to-r from-blue-500 to-cyan-500 hover:from-blue-600 hover:to-cyan-600 text-white rounded-xl font-semibold flex items-center justify-center gap-2 transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed hover:shadow-lg hover:shadow-blue-500/20"
                                         >
@@ -434,6 +455,30 @@ function App() {
                                             )}
                                         </button>
 
+                                        {/* Weather source */}
+                                        <div className="flex items-center gap-3 text-sm">
+                                            <label htmlFor="weather-scenario" className="text-neutral-400">Weather</label>
+                                            <select
+                                                id="weather-scenario"
+                                                value={weatherScenario}
+                                                onChange={(e) => setWeatherScenario(e.target.value)}
+                                                className="flex-1 bg-neutral-700/30 border border-neutral-600 rounded-lg px-3 py-2 text-white outline-none focus:border-blue-400"
+                                            >
+                                                {WEATHER_OPTIONS.map((o) => (
+                                                    <option key={o.value} value={o.value} className="bg-neutral-800">{o.label}</option>
+                                                ))}
+                                            </select>
+                                        </div>
+
+                                        {/* Demo run: sample Kochi places, works without API keys */}
+                                        <button
+                                            onClick={() => generateItinerary({ demo: true, weatherScenario: weatherScenario === "live" ? "rain_day1" : weatherScenario })}
+                                            disabled={loading}
+                                            className="w-full px-8 py-3 border border-cyan-500/50 text-cyan-300 hover:bg-cyan-500/10 rounded-xl font-semibold transition-all duration-300 disabled:opacity-50"
+                                        >
+                                            Try the demo trip (Kochi{weatherScenario === "live" ? ", rain on Day 1" : ""})
+                                        </button>
+
                                         {/* Info Message */}
                                         <p className="text-xs text-neutral-500 text-center pt-4">
                                             Powered by AI • Customized with your preferences
@@ -446,10 +491,10 @@ function App() {
                 ) : (
                     <div className="min-h-screen">
                         {/* Hero Banner */}
-                        {images[0] && (
+                        {(
                             <div
                                 className="h-80 bg-center bg-cover relative"
-                                style={{ backgroundImage: `url(${URL.createObjectURL(images[0])})` }}
+                                style={images[0] ? { backgroundImage: `url(${URL.createObjectURL(images[0])})` } : {}}
                             >
                                 <div className="absolute inset-0 bg-gradient-to-t from-neutral-950 via-neutral-950/50 to-transparent"></div>
                                 <div className="absolute inset-0 flex items-center justify-center">
@@ -462,8 +507,11 @@ function App() {
                                             <span className="flex items-center gap-2"><Users size={18} className="text-cyan-400" /> {people} People</span>
                                             <span className="flex items-center gap-2"><DollarSign size={18} className="text-green-400" /> {budget || "No limit"}</span>
                                         </div>
-                                        {itinerary.vibe && (
-                                            <p className="mt-4 text-neutral-400 text-lg italic">Vibe: {itinerary.vibe}</p>
+                                        {itinerary.vibes?.length > 0 && (
+                                            <p className="mt-4 text-neutral-400 text-lg italic">Vibe: {itinerary.vibes.join(", ")}</p>
+                                        )}
+                                        {itinerary.demo && (
+                                            <p className="mt-2 text-xs text-cyan-300/80">Demo trip with sample places</p>
                                         )}
                                     </div>
                                 </div>
@@ -472,6 +520,28 @@ function App() {
 
                         {/* Itinerary Content */}
                         <div className="max-w-5xl mx-auto px-6 py-16">
+                            {/* Weather changes */}
+                            {itinerary.weather && (
+                                <div className="mb-12 rounded-xl border border-sky-500/30 bg-sky-500/5 p-6">
+                                    <h2 className="text-xl font-bold text-sky-200 mb-1">
+                                        {itinerary.weather.changes?.length
+                                            ? `Weather changed ${itinerary.weather.changes.length} part${itinerary.weather.changes.length === 1 ? "" : "s"} of your plan`
+                                            : "Weather looks fine for your plan"}
+                                    </h2>
+                                    <p className="text-xs text-neutral-500 mb-3">Weather: {itinerary.weather.source}</p>
+                                    {itinerary.weather.changes?.length > 0 && (
+                                        <ul className="space-y-2 text-sm text-neutral-300">
+                                            {itinerary.weather.changes.map((c, i) => (
+                                                <li key={i} className="flex gap-2">
+                                                    <span>{c.type === "warning" ? "⚠️" : c.type === "replaced" ? "🔁" : "↪️"}</span>
+                                                    <span>{c.message}</span>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    )}
+                                </div>
+                            )}
+
                             {/* Map Display */}
                             <div className="mb-12">
                                 <h2 className="text-2xl font-bold text-neutral-100 mb-6 flex items-center gap-2">
@@ -490,6 +560,11 @@ function App() {
                                             <span className="text-white font-bold text-lg">{day.match(/\d+/)?.[0] || day}</span>
                                         </div>
                                         <h2 className="text-3xl font-bold text-neutral-100">{day}</h2>
+                                        {itinerary.weather?.days?.[day] && (
+                                            <span className={`ml-auto text-sm px-3 py-1 rounded-full ${itinerary.weather.days[day].is_bad ? "bg-sky-500/20 text-sky-200" : "bg-amber-500/15 text-amber-200"}`}>
+                                                {itinerary.weather.days[day].is_bad ? "🌧️" : "☀️"} {itinerary.weather.days[day].description}
+                                            </span>
+                                        )}
                                     </div>
 
                                     {/* Places Grid */}
@@ -520,6 +595,18 @@ function App() {
                                                                     <span>{place.estimated_cost}</span>
                                                                 </div>
                                                             )}
+                                                            {place.visit_duration_min && (
+                                                                <div className="flex items-center gap-2">
+                                                                    <div className="w-2 h-2 rounded-full bg-cyan-400"></div>
+                                                                    <span>~{place.visit_duration_min} min</span>
+                                                                </div>
+                                                            )}
+                                                            {place.weather?.description && (
+                                                                <div className="flex items-center gap-2">
+                                                                    <span>{place.weather.is_bad ? "🌧️" : "☀️"}</span>
+                                                                    <span>{place.weather.description}{place.weather.temperature != null ? `, ${Math.round(place.weather.temperature)}°C` : ""}</span>
+                                                                </div>
+                                                            )}
                                                             {place.time_spent && (
                                                                 <div className="flex items-center gap-2">
                                                                     <div className="w-2 h-2 rounded-full bg-cyan-400"></div>
@@ -529,10 +616,21 @@ function App() {
                                                         </div>
 
                                                         {/* Description */}
-                                                        {place.description && (
+                                                        {(place.description || place.tags?.description) && (
                                                             <p className="mt-3 text-neutral-400 text-sm leading-relaxed">
-                                                                {place.description}
+                                                                {place.description || place.tags?.description}
                                                             </p>
+                                                        )}
+
+                                                        {/* Weather reroute notes */}
+                                                        {place.move_reason && (
+                                                            <p className="mt-3 inline-block text-xs px-2.5 py-1 rounded-md bg-sky-500/15 text-sky-200">↪️ {place.move_reason}</p>
+                                                        )}
+                                                        {place.swap_reason && (
+                                                            <p className="mt-3 inline-block text-xs px-2.5 py-1 rounded-md bg-sky-500/15 text-sky-200">🔁 {place.swap_reason}</p>
+                                                        )}
+                                                        {place.weather_warning && (
+                                                            <p className="mt-3 inline-block text-xs px-2.5 py-1 rounded-md bg-amber-500/15 text-amber-200">⚠️ {place.weather_warning}</p>
                                                         )}
                                                     </div>
 
@@ -680,7 +778,7 @@ function App() {
                 )}
 
                 {/* HOTELS DISPLAY MODAL */}
-                {showingHotels && hotels[showingHotels.placeName] && (
+                {showingHotels && (loadingHotels || hotels[showingHotels.placeName]) && (
                     <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
                         <div className="bg-gradient-to-br from-neutral-800 to-neutral-900 border border-neutral-700/50 p-8 rounded-2xl w-full max-w-2xl shadow-2xl max-h-[80vh] overflow-y-auto">
                             <div className="flex justify-between items-start mb-6">
