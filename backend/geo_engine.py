@@ -250,6 +250,51 @@ _DEFAULT_CROWD_PROFILE = {
 }
 
 
+# Keywords used to give LLM-generated places (which have free-form tags and no
+# Google type) a place type, so weather routing can tell outdoor from indoor.
+_TYPE_KEYWORDS = [
+    ("beach", "beach"), ("hiking", "hiking_area"), ("trek", "hiking_area"),
+    ("waterfall", "natural_feature"), ("lake", "natural_feature"),
+    ("viewpoint", "natural_feature"), ("peak", "natural_feature"),
+    ("island", "natural_feature"), ("garden", "botanical_garden"),
+    ("zoo", "zoo"), ("park", "park"), ("sanctuary", "park"),
+    ("museum", "museum"), ("gallery", "art_gallery"), ("aquarium", "aquarium"),
+    ("mall", "shopping_mall"), ("temple", "hindu_temple"), ("church", "church"),
+    ("basilica", "church"), ("cathedral", "church"), ("mosque", "mosque"),
+    ("synagogue", "synagogue"), ("palace", "museum"), ("cafe", "cafe"),
+    ("restaurant", "restaurant"), ("bar", "bar"), ("spa", "spa"),
+]
+
+
+def normalize_pois(pois):
+    """
+    Make POIs from any source safe for the rest of the pipeline:
+    numeric lat/lon (drop places without them), a tags dict, and a
+    google_type for places that came from the LLM fallback.
+    """
+    clean = []
+    for p in pois or []:
+        if not isinstance(p, dict) or not p.get("name"):
+            continue
+        try:
+            p["lat"] = float(p.get("lat"))
+            p["lon"] = float(p.get("lon"))
+        except (TypeError, ValueError):
+            continue
+        tags = p.get("tags")
+        if not isinstance(tags, dict):
+            tags = {}
+            p["tags"] = tags
+        if not tags.get("google_type"):
+            text = " ".join(str(v) for v in [p.get("name", ""), *tags.values()]).lower()
+            tags["google_type"] = next(
+                (t for kw, t in _TYPE_KEYWORDS if kw in text), "tourist_attraction")
+        if p.get("description") and not tags.get("description"):
+            tags["description"] = p["description"]
+        clean.append(p)
+    return clean
+
+
 class GeoEngine:
     def __init__(self):
         self.llm_engine = LLMEngine()
@@ -305,6 +350,7 @@ class GeoEngine:
         else:
             pois = self.llm_engine.generate_places_for_mixed_vibes(location_name, vibes_list)
 
+        pois = normalize_pois(pois)
         if not pois:
             return []
 
@@ -516,114 +562,277 @@ class GeoEngine:
             return None
 
     def apply_weather_aware_routing(
-        self, itinerary, destination, lat, lon, trip_start_date=None
+        self, itinerary, destination, lat, lon, trip_start_date=None,
+        forecast=None,
     ):
         """
-        Main entry point for weather-aware auto-swap.
+        Weather-aware rerouting.
 
-        For each POI in the itinerary:
-          1. Look up the weather at its scheduled arrival hour.
-          2. If the place is outdoor AND the weather is bad →
-             ask Gemini for an indoor replacement in the same city.
-          3. Replace the POI in-place; keep arrival_time and travel_time_min.
-          4. Tag the new POI with weather_swapped=True and swap_reason.
+        For every outdoor stop, look up the forecast at its planned arrival
+        hour. When it lands in bad weather:
 
-        Also attaches a top-level "weather" summary to the returned dict
-        so the frontend can show a weather badge per day.
+          1. RESCHEDULE first (keeps every place in the trip): swap the
+             outdoor stop with an indoor stop from another day whose weather
+             at that time is fine, then re-optimise both days' routes.
+          2. REPLACE only if no dry slot exists anywhere in the trip: ask the
+             LLM for one indoor alternative (needs a Gemini key).
+          3. Otherwise keep the stop and flag it with a weather warning.
 
-        Returns:
-        {
-            "Day 1": [...pois with possible swaps...],
-            ...
-            "_weather": {
-                "current": {...},
-                "days": {"Day 1": {...day summary...}, ...}
-            }
-        }
+        `forecast` can be passed in (e.g. a mock scenario for demos);
+        otherwise the live Open-Meteo forecast is fetched.
+
+        Returns the itinerary plus a "_weather" key:
+            {"current": {...}, "days": {"Day 1": {...}}, "changes": [...],
+             "source": "open-meteo" | "mock: ..."}
         """
         days_needed = len(itinerary)
-        forecast    = self.fetch_weather_forecast(lat, lon, days=max(days_needed + 1, 3))
+        if forecast is None:
+            forecast = self.fetch_weather_forecast(lat, lon, days=max(days_needed + 1, 3))
+            if forecast:
+                forecast.setdefault("source", "Open-Meteo live forecast")
 
         if not forecast:
-            print("[WEATHER] No forecast available — skipping weather swap")
-            # Still return itinerary unchanged but with no weather key
+            print("[WEATHER] No forecast available — skipping weather step")
             return itinerary
 
-        hourly     = forecast["hourly"]
-        result     = {}
-        day_weather = {}
+        hourly  = forecast["hourly"]
+        changes = []
+        result  = {day: list(pois) for day, pois in itinerary.items()}
 
-        for day_key, day_pois in itinerary.items():
-            swapped_pois = []
-            day_codes    = []
+        def day_index(day_key):
+            return int(day_key.split()[-1]) - 1          # "Day 1" → 0
 
-            for poi in day_pois:
-                arrival_time = poi.get("arrival_time", "09:00")  # "HH:MM"
+        def slot_at(day_key, arrival_time):
+            hour = int((arrival_time or "09:00").split(":")[0])
+            key  = self._find_hourly_slot(hourly, day_index(day_key), hour)
+            return hourly.get(key, {})
 
-                # Build an ISO datetime key to look up in the hourly map.
-                # We don't know the exact calendar date per day here, so we use
-                # the hour index from trip start.  A simple heuristic: Day N
-                # starts N-1 days from today.
-                day_index = int(day_key.split()[-1]) - 1   # "Day 1" → 0
-                hour      = int(arrival_time.split(":")[0])
+        def is_outdoor(poi):
+            return poi.get("tags", {}).get("google_type", "") in OUTDOOR_PLACE_TYPES
 
-                # Find matching hourly slot — try today + day_index at that hour
-                slot_key = self._find_hourly_slot(hourly, day_index, hour)
-                slot     = hourly.get(slot_key, {})
+        def conflicts(day_key):
+            return [p for p in result[day_key]
+                    if is_outdoor(p) and slot_at(day_key, p.get("arrival_time")).get("is_bad")]
 
-                day_codes.append(slot.get("weathercode", 0))
+        # ── 1a. Same day first: move outdoor stops into the day's dry hours ──
+        #   e.g. storms from 1 PM → do the park in the morning and the
+        #   museum in the afternoon. Swap an outdoor stop with an indoor stop
+        #   of the same day whenever that lowers the day's weather clashes.
+        for day_key in sorted(result, key=day_index):
+            for _ in range(len(result[day_key]) ** 2):
+                before = len(conflicts(day_key))
+                if not before:
+                    break
+                improved = False
+                for outdoor in conflicts(day_key):
+                    order = result[day_key]
+                    i = next(k for k, p in enumerate(order) if p is outdoor)
+                    for j, other in enumerate(order):
+                        if is_outdoor(other):
+                            continue
+                        trial = list(order)
+                        trial[i], trial[j] = trial[j], trial[i]
+                        old_times = [(p.get("arrival_time"), p.get("travel_time_min"),
+                                      p.get("visit_duration_min")) for p in order]
+                        result[day_key] = self.retime_in_order(trial)
+                        if len(conflicts(day_key)) < before:
+                            weather_desc = slot_at(day_key, other.get("arrival_time")).get(
+                                "description", "Bad weather")
+                            outdoor["weather_moved"] = True
+                            outdoor["move_reason"] = (
+                                f"Moved earlier/later in {day_key} to avoid "
+                                f"{weather_desc.lower()}")
+                            changes.append({
+                                "type": "reordered",
+                                "place": outdoor.get("name"),
+                                "day": day_key,
+                                "swapped_with": other.get("name"),
+                                "reason": weather_desc,
+                                "message": (f"On {day_key}, {outdoor.get('name')} now comes "
+                                            f"at {outdoor.get('arrival_time')} and "
+                                            f"{other.get('name')} at {other.get('arrival_time')}, "
+                                            f"to stay out of the {weather_desc.lower()}."),
+                            })
+                            print(f"[WEATHER] {changes[-1]['message']}")
+                            improved = True
+                            break
+                        # revert
+                        for p, (at, tt, vd) in zip(order, old_times):
+                            p["arrival_time"], p["travel_time_min"], p["visit_duration_min"] = at, tt, vd
+                        result[day_key] = order
+                    if improved:
+                        break
+                if not improved:
+                    break
 
-                place_type = poi.get("tags", {}).get("google_type", "")
-                is_outdoor = place_type in OUTDOOR_PLACE_TYPES
-                is_bad     = slot.get("is_bad", False)
-                weather_desc = slot.get("description", "bad weather")
+        # ── 1b. Then other days: move the stop to a day with dry weather ─────
+        #   Prefer swapping it with an indoor stop from that day (both days
+        #   keep the same number of stops); if that day has no indoor stop,
+        #   move it there outright as long as the day still ends by 20:00.
+        DAY_END_LIMIT = 20 * 60
 
-                if is_outdoor and is_bad:
-                    print(
-                        f"[WEATHER] {weather_desc} at {arrival_time} — "
-                        f"swapping outdoor '{poi.get('name')}' for indoor alternative"
-                    )
-                    replacement = self._get_indoor_replacement(
-                        poi, destination, weather_desc
-                    )
+        def day_end(pois):
+            if not pois:
+                return 0
+            h, m = map(int, pois[-1].get("arrival_time", "09:00").split(":"))
+            return h * 60 + m + int(pois[-1].get("visit_duration_min", 60))
+
+        def centroid_dist(day_key, poi):
+            pts = result[day_key]
+            if not pts:
+                return float("inf")
+            clat = sum(p["lat"] for p in pts) / len(pts)
+            clon = sum(p["lon"] for p in pts) / len(pts)
+            return (clat - poi["lat"]) ** 2 + (clon - poi["lon"]) ** 2
+
+        def try_move(day_a, outdoor):
+            # Try the day whose places are nearest to this stop first.
+            for day_b in sorted(result, key=lambda d: centroid_dist(d, outdoor)):
+                if day_b == day_a:
+                    continue
+                candidates = [
+                    p for p in result[day_b]
+                    if not is_outdoor(p)
+                    and not slot_at(day_b, p.get("arrival_time")).get("is_bad")
+                ]
+                # Closest indoor stop first, so each day's route changes least.
+                candidates.sort(key=lambda p: (p["lat"] - outdoor["lat"]) ** 2
+                                              + (p["lon"] - outdoor["lon"]) ** 2)
+                options = [("swap", c) for c in candidates[:2]]
+                if len(result[day_a]) > 1:
+                    options.append(("move", None))
+                for kind, indoor in options:
+                    old_a, old_b = list(result[day_a]), list(result[day_b])
+                    if kind == "swap":
+                        new_a = self.optimize_route([indoor if p is outdoor else p for p in old_a])
+                        new_b = self.optimize_route([outdoor if p is indoor else p for p in old_b])
+                    else:
+                        new_a = self.optimize_route([p for p in old_a if p is not outdoor])
+                        new_b = self.optimize_route(old_b + [outdoor])
+                    result[day_a], result[day_b] = new_a, new_b
+                    ok = (not slot_at(day_b, outdoor.get("arrival_time")).get("is_bad")
+                          and len(conflicts(day_b)) <= len([p for p in old_b if p in conflicts_before[day_b]])
+                          and day_end(new_b) <= DAY_END_LIMIT)
+                    if ok:
+                        return day_b, kind, indoor
+                    # undo (re-time the original orders)
+                    result[day_a] = self.retime_in_order(old_a)
+                    result[day_b] = self.retime_in_order(old_b)
+            return None
+
+        for _ in range(3 * max(1, sum(len(v) for v in result.values()))):
+            conflicts_before = {d: conflicts(d) for d in result}
+            done = None
+            for day_a in sorted(result, key=day_index):
+                for outdoor in conflicts_before[day_a]:
+                    found = try_move(day_a, outdoor)
+                    if found:
+                        done = (day_a, outdoor, *found)
+                        break
+                if done:
+                    break
+            if not done:
+                break
+            day_a, outdoor, day_b, kind, indoor = done
+            weather_desc = slot_at(day_a, "12:00").get("description", "Bad weather")
+            outdoor["weather_moved"] = True
+            outdoor["move_reason"] = (
+                f"Moved from {day_a} to {day_b}: {weather_desc.lower()} forecast on {day_a}")
+            msg = (f"{outdoor.get('name')} moved from {day_a} to {day_b} "
+                   f"({weather_desc.lower()} on {day_a})")
+            if kind == "swap":
+                indoor["weather_moved"] = True
+                indoor["move_reason"] = (
+                    f"Moved from {day_b} to {day_a}: indoor stop swapped in for the "
+                    f"{weather_desc.lower()}")
+                msg += f"; {indoor.get('name')} moved to {day_a} instead."
+            else:
+                msg += "."
+            changes.append({
+                "type": "moved", "place": outdoor.get("name"),
+                "from_day": day_a, "to_day": day_b,
+                "swapped_with": indoor.get("name") if indoor else None,
+                "reason": weather_desc, "message": msg,
+            })
+            print(f"[WEATHER] {msg}")
+
+        # ── 2/3. Replace (LLM) or flag anything still clashing ───────────────
+        for day_key in sorted(result, key=day_index):
+            final = []
+            for poi in result[day_key]:
+                slot = slot_at(day_key, poi.get("arrival_time"))
+                if is_outdoor(poi) and slot.get("is_bad"):
+                    weather_desc = slot.get("description", "Bad weather")
+                    replacement = self._get_indoor_replacement(poi, destination, weather_desc)
                     if replacement:
-                        replacement["arrival_time"]    = poi.get("arrival_time")
-                        replacement["travel_time_min"] = poi.get("travel_time_min", 0)
+                        replacement["arrival_time"]       = poi.get("arrival_time")
+                        replacement["travel_time_min"]    = poi.get("travel_time_min", 0)
                         replacement["visit_duration_min"] = poi.get("visit_duration_min", 60)
-                        replacement["photo_url"]       = None
-                        replacement["weather_swapped"] = True
-                        replacement["swap_reason"]     = (
-                            f"{weather_desc} forecast — "
-                            f"'{poi.get('name')}' replaced with indoor activity"
-                        )
-                        replacement["original_place"]  = poi.get("name")
-                        swapped_pois.append(replacement)
+                        replacement["photo_url"]          = None
+                        replacement["weather_swapped"]    = True
+                        replacement["swap_reason"]        = (
+                            f"{weather_desc} forecast: '{poi.get('name')}' "
+                            f"replaced with an indoor activity")
+                        replacement["original_place"]     = poi.get("name")
+                        replacement["weather"] = self._poi_weather(slot)
+                        changes.append({
+                            "type": "replaced",
+                            "place": poi.get("name"),
+                            "replacement": replacement.get("name"),
+                            "day": day_key,
+                            "reason": weather_desc,
+                            "message": (f"{poi.get('name')} replaced with "
+                                        f"{replacement.get('name')} on {day_key} "
+                                        f"({weather_desc.lower()}, no dry day to move it to)."),
+                        })
+                        final.append(replacement)
                         continue
+                    poi["weather_warning"] = (
+                        f"{weather_desc} expected; no dry slot found to move this stop")
+                    changes.append({
+                        "type": "warning",
+                        "place": poi.get("name"),
+                        "day": day_key,
+                        "reason": weather_desc,
+                        "message": (f"{poi.get('name')} on {day_key} is outdoors in "
+                                    f"{weather_desc.lower()}; no dry slot to move it to."),
+                    })
+                poi["weather"] = self._poi_weather(slot)
+                final.append(poi)
+            result[day_key] = final
 
-                # Attach per-POI weather info for the frontend
-                poi["weather"] = {
-                    "description": slot.get("description", ""),
-                    "temperature": slot.get("temperature"),
-                    "precip_prob": slot.get("precip_prob", 0),
-                    "is_bad":      is_bad,
-                }
-                swapped_pois.append(poi)
-
-            result[day_key] = swapped_pois
-
-            # Day-level weather summary (dominant condition for the day)
-            dominant_code   = max(set(day_codes), key=day_codes.count) if day_codes else 0
+        # ── Day-level summary: dominant daytime condition (09:00–18:00) ──────
+        day_weather = {}
+        for day_key in result:
+            codes = []
+            for h in range(9, 19):
+                k = self._find_hourly_slot(hourly, day_index(day_key), h)
+                if k in hourly:
+                    codes.append(hourly[k]["weathercode"])
+            dominant = max(set(codes), key=codes.count) if codes else 0
             day_weather[day_key] = {
-                "weathercode": dominant_code,
-                "description": WMO_DESCRIPTIONS.get(dominant_code, "Unknown"),
-                "is_bad":      dominant_code in BAD_WEATHER_CODES,
+                "weathercode": dominant,
+                "description": WMO_DESCRIPTIONS.get(dominant, "Unknown"),
+                "is_bad":      dominant in BAD_WEATHER_CODES,
+                "any_bad":     any(c in BAD_WEATHER_CODES for c in codes),
             }
 
         result["_weather"] = {
             "current": forecast["current"],
             "days":    day_weather,
+            "changes": changes,
+            "source":  forecast.get("source", "Open-Meteo live forecast"),
         }
         return result
+
+    @staticmethod
+    def _poi_weather(slot):
+        return {
+            "description": slot.get("description", ""),
+            "temperature": slot.get("temperature"),
+            "precip_prob": slot.get("precip_prob", 0),
+            "is_bad":      slot.get("is_bad", False),
+        }
 
     def _find_hourly_slot(self, hourly_map, day_offset, hour):
         """
@@ -830,6 +1039,44 @@ Return ONLY a raw JSON object (no markdown, no code blocks) with these exact key
             fmt_time, parse_opening_hours
         )
 
+    def retime_in_order(self, pois):
+        """
+        Recompute arrival times for a day's stops in the GIVEN order (no TSP
+        re-ordering). Used by weather routing after swapping stop positions.
+        """
+        if not pois:
+            return []
+
+        def parse_opening_hours(oh_str):
+            try:
+                if not oh_str or oh_str == "closed" or "-" not in oh_str:
+                    return None
+                s, e = oh_str.split("-")
+                sh, sm = map(int, s.split(":"))
+                eh, em = map(int, e.split(":"))
+                return (sh * 60 + sm, eh * 60 + em)
+            except Exception:
+                return None
+
+        def fmt_time(minutes):
+            return f"{min(23, minutes // 60):02d}:{minutes % 60:02d}"
+
+        matrix = self._fetch_osrm_matrix(pois) if len(pois) > 1 else None
+        if matrix is None:
+            n = len(pois)
+            matrix = np.zeros((n, n), dtype=int)
+            for i in range(n):
+                for j in range(n):
+                    if i != j:
+                        lat1, lon1 = np.radians(pois[i]["lat"]), np.radians(pois[i]["lon"])
+                        lat2, lon2 = np.radians(pois[j]["lat"]), np.radians(pois[j]["lon"])
+                        a = (np.sin((lat2 - lat1) / 2) ** 2
+                             + np.cos(lat1) * np.cos(lat2) * np.sin((lon2 - lon1) / 2) ** 2)
+                        km = 6371 * 2 * np.arcsin(np.sqrt(a))
+                        matrix[i][j] = int(km / (5 if km <= 1.5 else 25) * 60)
+        return self._annotate_route(pois, list(range(len(pois))), matrix,
+                                    9 * 60, fmt_time, parse_opening_hours)
+
     def _fetch_osrm_matrix(self, pois):
         """
         Call the OSRM Table API to get a real road-based duration matrix.
@@ -843,6 +1090,12 @@ Return ONLY a raw JSON object (no markdown, no code blocks) with these exact key
             coord_str = ";".join(
                 f"{p['lon']},{p['lat']}" for p in pois
             )
+            # Weather rerouting re-solves the same days several times, so cache
+            # matrices instead of calling the public OSRM server again.
+            if not hasattr(self, "_osrm_cache"):
+                self._osrm_cache = {}
+            if coord_str in self._osrm_cache:
+                return self._osrm_cache[coord_str]
             url      = self.OSRM_TABLE_URL.format(coords=coord_str)
             response = requests.get(url, timeout=10)
 
@@ -856,12 +1109,15 @@ Return ONLY a raw JSON object (no markdown, no code blocks) with these exact key
                 return None
 
             # OSRM returns durations in seconds → convert to minutes
-            raw = np.array(data["durations"], dtype=float)
+            # (None → nan). Replace unreachable pairs with a large penalty
+            # BEFORE casting to int, otherwise nan becomes a huge negative cost.
+            raw = np.array(
+                [[np.nan if v is None else v for v in row] for row in data["durations"]],
+                dtype=float)
+            raw = np.where(np.isfinite(raw), raw, 9999 * 60)
             matrix = np.ceil(raw / 60).astype(int)
-
-            # Replace any null/inf values with a large penalty
-            matrix = np.where(np.isfinite(matrix), matrix, 9999)
             print(f"[OSRM] Travel-time matrix fetched ({len(pois)}×{len(pois)})")
+            self._osrm_cache[coord_str] = matrix
             return matrix
 
         except requests.exceptions.Timeout:
@@ -908,7 +1164,9 @@ Return ONLY a raw JSON object (no markdown, no code blocks) with these exact key
         search_params.local_search_metaheuristic = (
             routing_enums_pb2.LocalSearchMetaheuristic.GUIDED_LOCAL_SEARCH
         )
-        search_params.time_limit.seconds = 5
+        # Day routes have only a handful of stops; 1 s is plenty and keeps the
+        # weather rerouting (which re-solves routes several times) responsive.
+        search_params.time_limit.seconds = 1
 
         solution = routing.SolveWithParameters(search_params)
 
@@ -974,6 +1232,7 @@ Return ONLY a raw JSON object (no markdown, no code blocks) with these exact key
         """
         CLOSED_PENALTY = 1_000
         WALK_SPEED_KMH = 5
+        CITY_DRIVE_KMH = 25
 
         def haversine_km(p1, p2):
             lat1, lon1 = np.radians(p1["lat"]), np.radians(p1["lon"])
@@ -983,7 +1242,11 @@ Return ONLY a raw JSON object (no markdown, no code blocks) with these exact key
             return 6371 * 2 * np.arcsin(np.sqrt(a))
 
         def travel_minutes(p1, p2):
-            return int((haversine_km(p1, p2) / WALK_SPEED_KMH) * 60)
+            # Walk short hops; anything further is assumed to be a cab/drive
+            # through city traffic (~25 km/h), not a multi-hour walk.
+            km = haversine_km(p1, p2)
+            speed = WALK_SPEED_KMH if km <= 1.5 else CITY_DRIVE_KMH
+            return int((km / speed) * 60)
 
         unvisited    = day_pois[:]
         route        = []

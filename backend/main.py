@@ -4,8 +4,17 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from typing import List, Optional
 from ml_engine import VibeExtractor
-from geo_engine import GeoEngine
+from geo_engine import GeoEngine, normalize_pois
+from demo_data import (DEMO_DESTINATION, MOCK_SCENARIOS, build_mock_forecast,
+                       get_demo_pois)
+import os
 import uvicorn
+
+# Set TRAVELEASE_DEMO=1 to always use the bundled Kochi sample places (no API keys
+# needed). Set TRAVELEASE_MOCK_WEATHER=rain_day1 (or another scenario in
+# demo_data.MOCK_SCENARIOS) to force a weather scenario for every request.
+ENV_DEMO         = os.getenv("TRAVELEASE_DEMO", "").lower() in ("1", "true", "yes")
+ENV_MOCK_WEATHER = os.getenv("TRAVELEASE_MOCK_WEATHER", "").strip()
 
 app = FastAPI()
 
@@ -34,23 +43,52 @@ async def generate_itinerary(
     days:        int              = Form(...),
     people:      Optional[int]    = Form(default=1),
     budget:      str              = Form(default=""),
+    demo:        bool             = Form(default=False),
+    weather_scenario: str         = Form(default=""),
 ):
-    print(f"[REQUEST] {destination} | {days} days | {people} people | budget: '{budget}'")
+    use_demo = demo or ENV_DEMO
+    scenario = (weather_scenario or ENV_MOCK_WEATHER).strip()
+    if scenario == "live":
+        scenario = ""
+    if scenario and scenario not in MOCK_SCENARIOS:
+        return JSONResponse(status_code=400, content={
+            "detail": f"Unknown weather_scenario '{scenario}'. "
+                      f"Use one of: live, {', '.join(MOCK_SCENARIOS)}"})
+    if days < 1:
+        return JSONResponse(status_code=400, content={"detail": "days must be at least 1"})
+    if use_demo:
+        destination = DEMO_DESTINATION
+    print(f"[REQUEST] {destination} | {days} days | {people} people | budget: '{budget}'"
+          f" | demo={use_demo} | weather={scenario or 'live'}")
 
-    # 1. Extract vibes from uploaded inspiration images
-    detected_vibes = []
+    # 1. Extract vibes from uploaded inspiration images. Add up confidence per
+    #    vibe across all images so each vibe appears once, strongest first.
+    vibe_scores = {}
     for file in files:
         contents = await file.read()
-        vibes = vibe_extractor.extract_vibes(contents)
-        for v in vibes:
-            detected_vibes.append(v["vibe"])
+        for v in vibe_extractor.extract_vibes(contents):
+            if v["vibe"] == "unknown":
+                continue
+            vibe_scores[v["vibe"]] = vibe_scores.get(v["vibe"], 0) + v["confidence"]
 
-    all_vibes = detected_vibes if detected_vibes else ["tourist"]
+    all_vibes = sorted(vibe_scores, key=vibe_scores.get, reverse=True) or ["tourist"]
     print(f"[VIBES] {all_vibes}")
 
-    # 2. Fetch real POIs from Google Places (falls back to LLM if unavailable)
-    pois = geo_engine.fetch_pois_for_vibes(destination, all_vibes)
+    # 2. Fetch real POIs from Google Places (falls back to LLM if unavailable),
+    #    or use the bundled sample places in demo mode.
+    if use_demo:
+        pois = get_demo_pois()
+    else:
+        pois = geo_engine.fetch_pois_for_vibes(destination, all_vibes)
     print(f"[POIs] Total fetched: {len(pois)}")
+
+    if not pois:
+        missing = [k for k in ("GOOGLE_PLACES_API_KEY", "VITE_GOOGLE_API_KEY") if not os.getenv(k)]
+        hint = (f" Missing keys in .env: {', '.join(missing)}." if missing else
+                " The places or LLM API may be over quota or unreachable.")
+        return JSONResponse(status_code=503, content={
+            "detail": f"Couldn't find any places for '{destination}'.{hint} "
+                      "You can try the demo mode instead."})
 
     # 3. Fast budget pre-filter using Google price_level (free, no LLM call)
     if budget:
@@ -59,8 +97,17 @@ async def generate_itinerary(
     # 4. Precise LLM budget filter (uses Gemini to estimate costs per POI)
     if budget and pois:
         print(f"[BUDGET] LLM filtering {len(pois)} POIs for budget '{budget}'")
-        pois = geo_engine.llm_engine.select_pois_by_budget(pois, budget, days, people)
+        before = pois
+        pois = normalize_pois(
+            geo_engine.llm_engine.select_pois_by_budget(pois, budget, days, people))
+        if not pois:  # LLM returned nothing usable: keep the pre-filtered list
+            pois = before
         print(f"[BUDGET] {len(pois)} POIs after LLM filter")
+
+    # Keep the plan doable: at most MAX_STOPS_PER_DAY places per day (POIs
+    # arrive best-first), otherwise short trips end up with stops at 11 PM.
+    MAX_STOPS_PER_DAY = 5
+    pois = pois[: days * MAX_STOPS_PER_DAY]
 
     # 5. Cluster POIs into days by geography (K-Means)
     n_clusters = min(days, len(pois)) if pois else 1
@@ -86,8 +133,9 @@ async def generate_itinerary(
         dest_lon = all_pois_flat[0].get("lon")
 
     if dest_lat and dest_lon:
+        forecast = build_mock_forecast(scenario, days=max(days + 1, 3)) if scenario else None
         itinerary = geo_engine.apply_weather_aware_routing(
-            itinerary, destination, dest_lat, dest_lon
+            itinerary, destination, dest_lat, dest_lon, forecast=forecast
         )
     else:
         print("[WEATHER] No coordinates available — skipping weather step")
@@ -100,7 +148,13 @@ async def generate_itinerary(
         "vibes":       all_vibes,
         "itinerary":   itinerary,
         "weather":     weather_summary,
+        "demo":        use_demo,
     }
+
+
+@app.get("/weather_scenarios")
+async def weather_scenarios():
+    return {"scenarios": {"live": "Live forecast (Open-Meteo)", **MOCK_SCENARIOS}}
 
 
 @app.post("/get_alternatives")

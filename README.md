@@ -47,6 +47,8 @@ Working on this with someone else? See [CONTRIBUTING.md](CONTRIBUTING.md).
     ```
     App runs on `http://localhost:5173`.
 
+See **DEMO.md** for the demo trip (no API keys needed) and the weather rerouting.
+
 ## Architecture
 - **Frontend**: React, Vite, Tailwind CSS, Framer Motion.
 - **Backend**: FastAPI, PyTorch (EfficientNet), Scikit-Learn (K-Means), Overpass API.

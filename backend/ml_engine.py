@@ -25,11 +25,19 @@ class VibeExtractor:
         # ---------- CLIP MODEL ----------
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
 
-        self.clip_model, _, self.clip_preprocess = open_clip.create_model_and_transforms(
-            'ViT-B-32', pretrained='openai'
-        )
-        self.clip_model.to(self.device)
-        self.clip_model.eval()
+        # CLIP weights are downloaded on first run. If that fails (no internet,
+        # blocked network at a demo venue) the server must still start, so we
+        # fall back to the CNN alone instead of crashing at import time.
+        try:
+            self.clip_model, _, self.clip_preprocess = open_clip.create_model_and_transforms(
+                'ViT-B-32', pretrained='openai'
+            )
+            self.clip_model.to(self.device)
+            self.clip_model.eval()
+            print("[OK] CLIP model loaded")
+        except Exception as e:
+            print(f"[WARNING] CLIP model unavailable ({e}). Using the CNN only for vibes.")
+            self.clip_model = None
 
         # ---------- PREPROCESS ----------
         self.preprocess = transforms.Compose([
@@ -62,6 +70,13 @@ class VibeExtractor:
             "shopping mall or market",
             "food and restaurant experience"
         ]
+        # Short vibe key for each prompt above. These keys must match
+        # VIBE_TO_PLACE_TYPES in geo_engine.py, otherwise CLIP vibes are
+        # ignored when picking places.
+        self.vibe_prompt_keys = [
+            "beach", "city", "heritage", "nature", "mountain", "adventure",
+            "luxury", "romantic", "nightlife", "shopping", "food",
+        ]
 
     # ---------- CNN MULTI-VIBE ----------
     def _extract_cnn_vibes(self, img, threshold=0.2):
@@ -90,6 +105,8 @@ class VibeExtractor:
 
     # ---------- CLIP ----------
     def _extract_clip_vibes(self, img):
+        if self.clip_model is None:
+            return []
         image_input = self.clip_preprocess(img).unsqueeze(0).to(self.device)
         text_tokens = open_clip.tokenize(self.vibe_prompts).to(self.device)
 
@@ -108,7 +125,7 @@ class VibeExtractor:
         for i, score in enumerate(scores):
             if score > 0.15:
                 results.append({
-                    "vibe": self.vibe_prompts[i],
+                    "vibe": self.vibe_prompt_keys[i],
                     "confidence": float(score)
                 })
 
